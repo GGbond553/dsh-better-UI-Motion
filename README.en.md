@@ -214,10 +214,10 @@ In DSH, open **Plugins → Add plugin** and paste:
 https://github.com/GGbond553/dsh-better-UI-Motion
 ```
 
-Or from a shell:
+Or install the prebuilt package from a shell (avoids downloading the whole repository):
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.4.0/dsh-better-ui-motion-1.4.0.tgz
 ```
 
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
