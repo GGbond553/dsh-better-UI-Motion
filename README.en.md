@@ -44,6 +44,7 @@ In one line: **new content grows in; old content folds back.**
 | Any control | Hover, focus, press and state colours share one curve, with a small spring on press |
 | Waiting for the first token | A breathing placeholder row appears and leaves when output starts |
 | Switching sessions | The transcript fades and lifts 240ms on the compositor, without reflowing a long chat |
+| Returning to a running conversation | Detects the live turn, adopts its tail row and keeps following and growing it; history is not replayed |
 
 Every duration is multiplied by a single scale setting; reducing system motion keeps the static
 appearance and drops the animation.
@@ -141,17 +142,41 @@ them would reflow the whole transcript.
 
 - **Back to bottom:** a 420ms hand-written easeInOutCubic tween; wheel/touch cancels it so it never
   fights the reader.
-- **Follow:** only while the reader is at the bottom; leaving 120px releases, returning within 24px
-  re-attaches. You are never yanked back.
+- **Follow:** the host keeps its own "am I at the bottom" decision; the plugin never moves the real
+  scroll position and only turns the host's follow into a visible glide during a live turn (see
+  the next section). A reader who scrolls away is left alone.
 - **Todo and dock panels:** 330ms height animation, one animation per element.
 - **Session switch:** 240ms `opacity + translateY` on the compositor, no reflow of long histories.
 
-### 9. Waiting for the first token
+### 9. While the model writes: continuous follow, no stop at the floor
+
+This is the core 1.5.0 fix. The host's own follow assigns `scrollTop` directly within 25px of the
+floor, so once it catches up with the output, the scroll has no animation left; a paragraph that
+briefly touches the floor stops the motion even though the model keeps writing. Now:
+
+- **The plugin glides the flow itself.** During a live turn, every time the host jumps to the
+  floor the plugin shifts the conversation flow down by the same distance, then eases that offset
+  back to zero over **about 250ms**. The real `scrollTop` never moves, so the host's follow state,
+  scrollbar and virtualizer stay correct; the reader sees the content slide into place. Each new
+  piece of content adds another small offset, so the glide keeps playing until the turn ends.
+- **Released when the turn ends.** The offset and its gesture listeners are removed after the
+  turn (including the 4-second tail window). A wheel, touch or scrollbar drag resets it
+  immediately, and the plugin's own send bridge and back-to-bottom scrolling are never shifted.
+- **The tail row keeps growing.** The row stage keeps the last live row clamped at its current
+  height. When the model appends another paragraph to the same row, it keeps growing on the
+  **660ms calibrated curve**; a newer row takes over when it arrives, and history still never
+  plays.
+- **Returning to a running conversation.** On a session switch the flow and scroller are rebound
+  immediately. If the new conversation carries `[data-streaming]` / `[data-chat-running]` /
+  `[data-holding]`, the plugin adopts the current tail row at its current height (nothing is
+  replayed from zero) and continues following and growing it.
+
+### 10. Waiting for the first token
 
 After sending, a `Waiting for the first token` row breathes over 1400ms until output starts, a
 context-injection row appears, or a review/analysis notice takes over; a 90-second cap cleans up.
 
-### 10. The whole table
+### 11. The whole table
 
 | Surface | Duration | Curve / mechanism |
 |---|---|---|
@@ -166,6 +191,8 @@ context-injection row appears, or a review/analysis notice takes over; a 90-seco
 | Menu ghost exit | 170ms | `ease-out` |
 | Model label swap | 260ms (25ms stagger) | `ease-out` |
 | Model dropdown / rows / check | 230 / 18ms / 340ms | `ease-out` / `ease-spring` |
+| Live smooth follow | ~250ms settle | 90ms time constant, for the whole turn |
+| Tail row keeps growing | 660ms calibrated | clamp retained until the turn ends |
 | Back to bottom | 420ms | easeInOutCubic |
 | Session switch | 240ms | `ease-out` (compositor) |
 | Todo / dock panel | 330ms | `ease-out` |
@@ -191,7 +218,11 @@ Animation is easy; not jittering, not stuttering and not fighting the user is th
    scrolls, that path costs nothing.
 6. **Never fight the reader.** Auto-follow only when already at the bottom; wheel, touch and manual
    scrolling cancel it immediately.
-7. **Designed to degrade.** WAAPI/ResizeObserver/rAF/matchMedia are probed before any listener;
+7. **The follow is a visual layer, and it gives the host back.** It only exists during a live
+   turn and only shifts the flow's `translate`, never the real `scrollTop`; the send bridge and
+   back-to-bottom write natively and are never shifted twice; at turn end the offset and
+   listeners are removed and the host is untouched.
+8. **Designed to degrade.** WAAPI/ResizeObserver/rAF/matchMedia are probed before any listener;
    a renamed host selector turns into "no animation", never a broken layout; retries are capped.
 
 ---
@@ -217,14 +248,14 @@ https://github.com/GGbond553/dsh-better-UI-Motion
 Or install the prebuilt package from a shell (avoids downloading the whole repository):
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.4.0/dsh-better-ui-motion-1.4.0.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.5.0/dsh-better-ui-motion-1.5.0.tgz
 ```
 
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.4.0 module evaluated
-[dsh-better-ui-motion] v1.4.0 active (18 controllers)
+[dsh-better-ui-motion] v1.5.0 module evaluated
+[dsh-better-ui-motion] v1.5.0 active (18 controllers)
 ```
 
 ### 3. Local directory
@@ -259,6 +290,7 @@ Open **Settings → Plugins → dsh-better-UI&Motion**:
 | Glass opacity | 40% | 20–80 | Lower is more transparent |
 | Rim sweep | On focus | Focus / Always / Off | Default sweeps once when the composer gains focus |
 | Lazy rows (experimental) | Off | On / Off | Off-screen rows keep only a placeholder size |
+| UI language | Follows DSH | 中文 / English | Settings copy follows Settings → General → Language immediately |
 
 Changes apply immediately and persist. "Restore defaults" resets everything.
 
@@ -277,6 +309,8 @@ Changes apply immediately and persist. "Restore defaults" resets everything.
 ## Performance
 
 - The plugin's own callbacks measure **≤0.3ms**; a full turn of row-stage batches costs 2.6–6.8ms.
+- The smooth follow only runs inside a live turn: one rAF write on a 90ms time constant, no
+  layout reads, stopped and handed back to the host at turn end.
 - Most of the remaining long frames (70–200ms) come from React re-renders and full-page layout, not
   from the plugin; read/write separation, throttling and event-driven pinning keep the forced layout
   count minimal.
@@ -300,9 +334,12 @@ Changes apply immediately and persist. "Restore defaults" resets everything.
 
 ## Known limits
 
-- Streaming text is deliberately **not** animated character by character: the host's append rhythm
-  makes it produce many layout writes with nothing visible. Rows keep their height entrance; prose
-  arrives at the host's pace.
+- Streaming prose is still **not** a typewriter: text arrives at the host's pace. The plugin keeps
+  the current tail row growing on its height curve and follows smoothly within a live turn, but it
+  does not animate characters.
+- The smooth follow is a **visual layer**: it translates the conversation flow and never changes
+  the real `scrollTop`. The virtualizer's overscan must cover that shift (capped at 360px);
+  larger jumps settle instantly.
 - History loads, paging up and returning to an old session do not replay entrances, by design.
 - The reasoning pane and the model menu's search field keep the host's native look.
 - Very large overlays (>1500 descendants) skip the exit clone to avoid a deep copy stall.

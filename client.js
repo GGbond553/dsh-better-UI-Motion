@@ -495,6 +495,13 @@ html[data-dsm-glass='off'] div[data-phase]:has(header[data-window-drag]) header[
    row by that margin — the jump this avoids. A mask that covers exactly the
    border box (no-repeat, 100% 100%) clips the same way without touching
    layout. */
+/* Visual follow: the host keeps the real scroll at the tail, this layer
+   shifts the rows/column down by the distance just scrolled and eases it
+   back to zero. Used only when the flow itself has no box (display:contents). */
+[data-dsm-flow-glide] > * {
+  translate: 0 var(--dsm-flow-glide, 0px);
+}
+
 [data-dsm-staged] {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--dsm-stage-fade, 0px)), transparent 100%);
   mask-image: linear-gradient(to bottom, #000 calc(100% - var(--dsm-stage-fade, 0px)), transparent 100%);
@@ -853,6 +860,29 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     }
 
     /**
+     * Native scrollTop access, independent of the live-follow smoother.
+     *
+     * The smoother defines an own `scrollTop` property on the conversation
+     * scroller while a turn is live so the host's instant tail jumps can be
+     * eased. Everything this bundle writes itself (the send bridge pin, the
+     * back-to-bottom glide, follow bookkeeping) must reach the real scroll
+     * position, not the smoother's destination, so those paths go through
+     * these helpers.
+     */
+    const nativeScroll = new WeakMap()
+    /** Cancels an in-flight live-follow ease, if the smoother owns one. */
+    let cancelFollowGlide = () => {}
+    function scrollTopNow(element) {
+      const desc = nativeScroll.get(element)
+      return desc === undefined ? element.scrollTop : desc.get.call(element)
+    }
+    function setScrollTopNow(element, value) {
+      const desc = nativeScroll.get(element)
+      if (desc === undefined) element.scrollTop = value
+      else desc.set.call(element, value)
+    }
+
+    /**
      * JS motion engine.
      *
      * Every JS-driven animation in this bundle goes through one of these: the
@@ -1157,7 +1187,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.4.0 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.5.0 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -1385,6 +1415,90 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }
     }
 
+    const SETTINGS_NS = 'dshBetterUiMotion'
+    const SETTINGS_TEXT = {
+      zh: {
+        description: '给对话流、菜单与控件加上非线性缓动，并把输入框变成可透视的液态玻璃卡片；模型切换器带标签切换与错峰菜单，推理等级保持原生样式。这里的设置只影响本插件，即时生效并记住。',
+        motion: '动效总开关',
+        motionHint: '关闭后全部动画停止，只保留静态玻璃外观',
+        scale: '动效强度',
+        scaleHint: '整体缩放所有时长',
+        advanced: '高级控制',
+        advancedHint: '分别调整各区域的动效与玻璃参数',
+        chat: '对话区动效',
+        chatHint: '流式换行沉降、新行滚动揭示、发送文字上移动画',
+        disclosures: '折叠高度动画',
+        disclosuresHint: '过程分组、工具行、思考行、上下文注入与整轮折叠',
+        overlays: '菜单、对话框与提示动画',
+        overlaysHint: '出现与消失的淡入淡出',
+        model: '模型切换器动画',
+        modelHint: '标签切换与下拉错峰入场',
+        glass: '输入框玻璃外观',
+        glassHint: '关闭后恢复不透明输入框',
+        lazyRows: '对话行懒渲染（实验）',
+        lazyRowsHint: '滚出视口的行只保留占位尺寸，滚回来再渲染',
+        blur: '玻璃模糊',
+        blurHint: '数值越低，下面的内容越清楚',
+        alpha: '玻璃透明度',
+        alphaHint: '数值越低，输入框越透',
+        sheen: '光边流动',
+        sheenHint: '默认只在输入框获得焦点时流动',
+        sheenFocus: '聚焦时',
+        sheenAlways: '常亮',
+        sheenOff: '关闭',
+        restore: '恢复默认',
+      },
+      en: {
+        description: 'Adds eased motion to the conversation flow, menus and controls, and turns the composer into a translucent glass card. The model switcher animates its label and staggered menu; the reasoning pane keeps the host presentation. These settings affect only this plugin, apply immediately and are remembered.',
+        motion: 'Motion master switch',
+        motionHint: 'Off stops every animation and keeps only the static glass look',
+        scale: 'Motion scale',
+        scaleHint: 'Scales every duration together',
+        advanced: 'Advanced controls',
+        advancedHint: 'Tune each surface and the glass separately',
+        chat: 'Conversation motion',
+        chatHint: 'Streaming settle, new-row reveal and the send text lift',
+        disclosures: 'Disclosure heights',
+        disclosuresHint: 'Process groups, tool rows, reasoning rows, context rows and the whole-turn fold',
+        overlays: 'Menus, dialogs and tooltips',
+        overlaysHint: 'Fade in and out instead of appearing',
+        model: 'Model switcher motion',
+        modelHint: 'Label swap and staggered dropdown entrance',
+        glass: 'Composer glass',
+        glassHint: 'Off restores an opaque composer',
+        lazyRows: 'Lazy conversation rows (experimental)',
+        lazyRowsHint: 'Rows outside the viewport keep a placeholder size and render when scrolled back',
+        blur: 'Glass blur',
+        blurHint: 'Lower values reveal more of what is underneath',
+        alpha: 'Glass opacity',
+        alphaHint: 'Lower values make the composer more transparent',
+        sheen: 'Rim sweep',
+        sheenHint: 'By default it only sweeps while the composer owns focus',
+        sheenFocus: 'On focus',
+        sheenAlways: 'Always',
+        sheenOff: 'Off',
+        restore: 'Restore defaults',
+      },
+    }
+    let settingsLocale = null
+
+    /**
+     * The settings page follows the DSH language, not the OS language: the
+     * locale service re-renders this component when the user switches language.
+     * When the service is absent the page falls back to Chinese.
+     */
+    function useSettingsText() {
+      const locale = settingsLocale
+      const [, setRevision] = React.useState(0)
+      React.useEffect(() => {
+        if (locale === null || typeof locale.subscribe !== 'function') return undefined
+        return locale.subscribe(() => setRevision(value => value + 1))
+      }, [locale])
+      return locale !== null && typeof locale.bind === 'function'
+        ? locale.bind(SETTINGS_NS)
+        : key => SETTINGS_TEXT.zh[key] ?? key
+    }
+
     /** One row of the settings page. */
     function SettingRow({ label, hint, control }) {
       return React.createElement('label', {
@@ -1402,6 +1516,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
     /** The settings.section contribution: coarse controls plus advanced detail. */
     function SettingsSection() {
+      const t = useSettingsText()
       const [value, setValue] = React.useState(readSettings)
       const [advanced, setAdvanced] = React.useState(false)
       React.useEffect(() => {
@@ -1429,7 +1544,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           `${value[key]}${unit}`),
       )
       const segment = key => React.createElement('span', { style: { display: 'inline-flex', gap: '4px' } },
-        [['focus', '聚焦时'], ['always', '常亮'], ['off', '关闭']].map(([id, label]) =>
+        [['focus', t('sheenFocus')], ['always', t('sheenAlways')], ['off', t('sheenOff')]].map(([id, label]) =>
           React.createElement('button', {
             key: id, type: 'button',
             onClick: () => set(key, id),
@@ -1452,26 +1567,26 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }, 'dsh-better-UI&Motion'),
       React.createElement('p', {
         style: { margin: '0 0 8px', fontSize: '12px', lineHeight: 1.6, color: 'var(--dsw-alias-label-secondary)' },
-      }, '给对话流、菜单与控件加上非线性缓动，并把输入框变成可透视的液态玻璃卡片；模型切换器带标签切换与错峰菜单，推理等级保持原生样式。这里的设置只影响本插件，即时生效并记住。'),
-      React.createElement(SettingRow, { label: '动效总开关', hint: '关闭后全部动画停止，只保留静态玻璃外观', control: toggle('motion') }),
-      React.createElement(SettingRow, { label: '动效强度', hint: '整体缩放所有时长', control: slider('scale', 0.5, 1.5, 0.1, '×') }),
+      }, t('description')),
+      React.createElement(SettingRow, { label: t('motion'), hint: t('motionHint'), control: toggle('motion') }),
+      React.createElement(SettingRow, { label: t('scale'), hint: t('scaleHint'), control: slider('scale', 0.5, 1.5, 0.1, '×') }),
       React.createElement(SettingRow, {
-        label: '高级控制', hint: '分别调整各区域的动效与玻璃参数',
+        label: t('advanced'), hint: t('advancedHint'),
         control: React.createElement('input', {
           type: 'checkbox', checked: advanced, style: { accentColor: 'var(--dsw-alias-brand-primary)', width: '16px', height: '16px' },
           onChange: event => setAdvanced(event.target.checked),
         }),
       }),
       advanced ? React.createElement('div', { style: { marginTop: '4px' } },
-        advancedRow('chat', '对话区动效', '流式换行沉降、新行滚动揭示、发送文字上移动画'),
-        advancedRow('disclosures', '折叠高度动画', '过程分组、工具行、思考行、上下文注入与整轮折叠'),
-        advancedRow('overlays', '菜单、对话框与提示动画', '出现与消失的淡入淡出'),
-        advancedRow('model', '模型切换器动画', '标签切换与下拉错峰入场'),
-        advancedRow('glass', '输入框玻璃外观', '关闭后恢复不透明输入框'),
-        advancedRow('lazyRows', '对话行懒渲染（实验）', '滚出视口的行只保留占位尺寸，滚回来再渲染'),
-        React.createElement(SettingRow, { key: 'blur', label: '玻璃模糊', hint: '数值越低，下面的内容越清楚', control: slider('blur', 4, 24, 1, 'px') }),
-        React.createElement(SettingRow, { key: 'alpha', label: '玻璃透明度', hint: '数值越低，输入框越透', control: slider('alpha', 20, 80, 2, '%') }),
-        React.createElement(SettingRow, { key: 'sheen', label: '光边流动', hint: '默认只在输入框获得焦点时流动', control: segment('sheen') }),
+        advancedRow('chat', t('chat'), t('chatHint')),
+        advancedRow('disclosures', t('disclosures'), t('disclosuresHint')),
+        advancedRow('overlays', t('overlays'), t('overlaysHint')),
+        advancedRow('model', t('model'), t('modelHint')),
+        advancedRow('glass', t('glass'), t('glassHint')),
+        advancedRow('lazyRows', t('lazyRows'), t('lazyRowsHint')),
+        React.createElement(SettingRow, { key: 'blur', label: t('blur'), hint: t('blurHint'), control: slider('blur', 4, 24, 1, 'px') }),
+        React.createElement(SettingRow, { key: 'alpha', label: t('alpha'), hint: t('alphaHint'), control: slider('alpha', 20, 80, 2, '%') }),
+        React.createElement(SettingRow, { key: 'sheen', label: t('sheen'), hint: t('sheenHint'), control: segment('sheen') }),
       ) : null,
       React.createElement('div', { style: { display: 'flex', justifyContent: 'flex-end', paddingTop: '12px' } },
         React.createElement('button', {
@@ -1481,7 +1596,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             padding: '5px 12px', borderRadius: '8px', border: '0.5px solid var(--dsw-alias-border-l2)',
             background: 'transparent', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', cursor: 'pointer',
           },
-        }, '恢复默认'),
+        }, t('restore')),
       ))
     }
 
@@ -1489,6 +1604,16 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     function registerSettingsPage(ctx, stopped = () => false, setFrame = () => {}) {
       let attempts = 0
       let unregister = null
+      let unregisterLocale = null
+      // Dynamic access, not a hard inject: an older host without the locale
+      // service still loads the plugin and keeps the Chinese fallback.
+      const locale = typeof ctx.get === 'function' ? ctx.get('locale') : ctx.locale
+      if (locale !== undefined && locale !== null && typeof locale.bind === 'function') {
+        settingsLocale = locale
+        try {
+          if (typeof locale.register === 'function') unregisterLocale = locale.register(SETTINGS_NS, SETTINGS_TEXT)
+        } catch { unregisterLocale = null }
+      }
       const tryRegister = () => {
         if (stopped()) return
         if (ctx.slots === undefined || ctx.slots === null || reactModule() === null) {
@@ -1508,7 +1633,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         }
       }
       tryRegister()
-      return () => { if (unregister !== null) unregister() }
+      return () => {
+        if (unregister !== null) unregister()
+        if (typeof unregisterLocale === 'function') unregisterLocale()
+        if (settingsLocale === locale) settingsLocale = null
+      }
     }
 
     /* ================================================================== *
@@ -1678,11 +1807,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (openNow) {
           const from = wasRunning ? visible : 0
           if (body.hasAttribute('hidden')) body.removeAttribute('hidden')
-          const scrollTop = body.scrollTop
+          const scrollTop = scrollTopNow(body)
           const target = openHeight(body)
           if (target <= 0.5) return
-          body.scrollTop = scrollTop
-          animateHeight(body, from, target, OPEN_MS * scale, () => { body.scrollTop = scrollTop })
+          setScrollTopNow(body, scrollTop)
+          animateHeight(body, from, target, OPEN_MS * scale, () => { setScrollTopNow(body, scrollTop) })
           return
         }
         const from = wasRunning ? visible : (item.hidden ? 0 : item.before)
@@ -2953,12 +3082,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }
 
       function animateScroll(element, from, to) {
+        cancelFollowGlide()
         const start = performance.now()
         const duration = 420
         const step = now => {
           const t = Math.min(1, (now - start) / duration)
           const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
-          element.scrollTop = from + (to - from) * eased
+          setScrollTopNow(element, from + (to - from) * eased)
           if (t < 1) cancel = requestAnimationFrame(step)
           else {
             cancel = null
@@ -2998,12 +3128,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const scroller = scrollerOf()
         if (scroller === null) return
         const targetTop = scroller.scrollHeight - scroller.clientHeight
-        if (targetTop - scroller.scrollTop < 2) return
+        if (targetTop - scrollTopNow(scroller) < 2) return
         event.preventDefault()
         event.stopPropagation()
         stop()
         holdViewport(460)
-        animateScroll(scroller, scroller.scrollTop, targetTop)
+        animateScroll(scroller, scrollTopNow(scroller), targetTop)
         resend = window.setTimeout(() => {
           resend = 0
           // The button may have unmounted during the glide; a click on a
@@ -3119,7 +3249,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        *     clears the same styles without touching the DOM.
        * ------------------------------------------------------------------ */
       const stage = {
-        /** @type {Map<Element, { total: number, revealed: number, phase: 'grow'|'fade', fade: number, fadeFrom: number, fadeAt: number, fadeOn: boolean }>} */
+        /** @type {Map<Element, { total: number, revealed: number, phase: 'grow'|'hold'|'fade', fade: number, fadeFrom: number, fadeAt: number, fadeOn: boolean }>} */
         items: new Map(),
         frame: 0,
         lastTs: 0,
@@ -3147,6 +3277,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       const STAGE_FADE_IN = 150
       /** Outro of the band once the box reached its content height. */
       const STAGE_FADE_OUT = 220
+      /** A held row releases itself if the host never clears its live markers. */
+      const STAGE_HOLD_MAX = 120000
 
       const STAGED = 'data-dsm-staged'
 
@@ -3170,9 +3302,70 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         }
       }
 
+      /**
+       * Release every held row (all of them at turn end, or the older ones when
+       * a newer row starts). The clamp is dropped exactly at the height it
+       * already shows, so nothing moves; the band fades out on its own.
+       */
+      function releaseHeld(except) {
+        let changed = false
+        for (const [element, item] of stage.items) {
+          if (item.phase !== 'hold' || element === except) continue
+          item.phase = 'fade'
+          item.fadeFrom = item.fade
+          item.fadeAt = performance.now()
+          changed = true
+        }
+        if (changed) stageEnsure()
+      }
+
       function stageEnsure() {
         if (stage.frame !== 0) return
         stage.frame = requestAnimationFrame(stageTick)
+      }
+
+      /**
+       * Adopt a row that was already streaming before this controller bound to
+       * it (page reload, or switching back into an in-progress conversation).
+       * The row keeps its current height — nothing is replayed from zero — and
+       * enters the same hold/grow loop, so later text keeps animating.
+       */
+      function adoptLiveRow() {
+        if (off() || !turnActive() || stage.items.size > 0) return
+        const flow = boundFlowEl
+        if (flow === null || !flow.isConnected) return
+        let row = null
+        const streaming = flow.querySelectorAll('[data-streaming]')
+        for (const node of streaming) {
+          const candidate = node.closest('[data-chat-flow-kind]')
+          if (candidate !== null && flow.contains(candidate)) row = candidate
+        }
+        if (row === null) {
+          const rows = flow.querySelectorAll('[data-chat-flow-kind]')
+          if (rows.length > 0) row = rows[rows.length - 1]
+        }
+        if (row === null || stage.items.has(row)) return
+        const height = row.getBoundingClientRect().height
+        const total = Math.max(height, row.scrollHeight)
+        // A fresh row is about to play from zero through the queue; adopting
+        // it here would skip that entrance. Only already-tall rows qualify.
+        if (height < 80 || total < 12) return
+        row.setAttribute(STAGED, '')
+        row.style.maxHeight = `${height.toFixed(2)}px`
+        stageFade(row, 0)
+        stage.items.set(row, {
+          total,
+          revealed: height,
+          measuredAt: performance.now(),
+          phase: 'hold',
+          holdAt: performance.now(),
+          fade: 0,
+          fadeFrom: 0,
+          fadeAt: 0,
+          fadeOn: total > STAGE_FADE_MIN,
+        })
+        PERF.trace('stage.adopt', `${row.getAttribute('data-chat-flow-kind') || 'row'} ${height.toFixed(0)}px`)
+        stageEnsure()
       }
 
       function stageTick(now) {
@@ -3197,7 +3390,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             stageEnd(element)
             continue
           }
-          if (item.phase === 'grow') {
+          if (item.phase === 'grow' || item.phase === 'hold') {
             // The target is re-measured only when the element's subtree
             // actually changed (the flow observer flags it) and at most every
             // 80ms. Reading layout every frame was the single most expensive
@@ -3214,6 +3407,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
               PERF.read('stage:measure')
               const natural = element.scrollHeight
               if (natural > 0 && natural > item.revealed) item.total = natural
+            } else if (stage.dirty.has(element)) {
+              // Too soon to re-measure. Keep the pass alive: a held row has no
+              // other trigger, and dropping the frame here would leave its new
+              // text clipped until the model mutates the DOM again.
+              alive = true
             }
             const total = Math.max(item.total, item.revealed)
             if (item.fadeOn) {
@@ -3222,10 +3420,25 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             }
             const pending = total - item.revealed
             if (pending > STAGE_SNAP) {
+              item.phase = 'grow'
               item.revealed = Math.min(total, item.revealed + Math.max(pending * revealRate(total, stepDt), pending * STAGE_MIN_RATE))
               element.style.maxHeight = `${item.revealed.toFixed(2)}px`
               stagePayOwed(element, item)
               alive = true
+              continue
+            }
+            // A live row keeps its clamp at the current content height: the
+            // model can still append text to the same row, and releasing now
+            // would make the next paragraph pop. The row stays managed until
+            // the turn ends (or a newer row takes over).
+            if (turnActive() && element.hasAttribute('data-chat-flow-kind')
+              && now - (item.holdAt ?? now) < STAGE_HOLD_MAX) {
+              item.revealed = total
+              item.phase = 'hold'
+              item.holdAt = item.holdAt ?? now
+              element.style.maxHeight = `${total.toFixed(2)}px`
+              stageFade(element, 0)
+              stagePayOwed(element, item)
               continue
             }
             // Reached the content height: release the clamp (auto height is the
@@ -3403,6 +3616,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function beginStage(element, total) {
         PERF.trace('stage.begin', `${element.getAttribute('data-chat-flow-kind') || element.tagName.toLowerCase()} ${total.toFixed(0)}px`)
+        // Only the current tail row can still grow; a newer row takes over.
+        releaseHeld(element)
         element.setAttribute(STAGED, '')
         // max-height, not height: the element keeps height:auto, so a child's
         // bottom margin still collapses through it exactly as it does when the
@@ -3490,6 +3705,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        */
       /** Open the live window explicitly: a send is live even before the host renders a running marker. */
       function markLive() {
+        ensureGlide()
         liveCached = true
         liveCheckedAt = performance.now()
         liveUntil = liveCheckedAt + LIVE_TAIL_MS
@@ -3503,7 +3719,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (scrollEl === null) return
         pendingBridge = {
           base: lastHeight > 0 ? lastHeight : 0,
-          anchor: scrollEl.scrollTop,
+          anchor: scrollTopNow(scrollEl),
           pinned: atBottom,
         }
       }
@@ -4023,6 +4239,194 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let scrollEl = null
       let atBottom = true
 
+      /* ------------------------------------------------------------------ *
+       * Live follow glide.
+       *
+       * The host's ScrollFollow assigns scrollTop directly on every content
+       * resize, and within 25px of the floor it jumps instead of smoothing.
+       * That is why the viewport stops moving smoothly once it catches up with
+       * the output.
+       *
+       * Taking the scroll position over breaks the host's follow state (its
+       * sampler sees a viewport that lags and turns following off), and lying
+       * to it would break the virtualizer. So this controller leaves the real
+       * scroll position alone and eases the FLOW's own translate instead: the
+       * host thinks it is already at the tail, the virtualizer renders the
+       * right window, and the reader sees the content glide into place.
+       *
+       * Only downward host follow steps are glided; user gestures, our own
+       * send bridge, jump-to-turn and back-to-bottom reset it. The inline
+       * translate is removed when the turn ends.
+       * ------------------------------------------------------------------ */
+      const GLIDE_TAU = 90
+      let glideFlow = null
+      let glideBox = null
+      let glideMode = 'style'
+      let glideScroller = null
+      let glideOffset = 0
+      let glideFrame = 0
+      let glideLast = 0
+      let glideTop = 0
+      let glideUserUntil = 0
+      let glidePointer = false
+      let glideCleanup = null
+
+      const glideLive = () => glideFlow !== null && glideFlow.isConnected
+        && glideScroller !== null && glideScroller.isConnected
+        && !document.hidden && !off() && !viewportHeld()
+        && bridge === null && pendingBridge === null && turnActive()
+
+      function applyGlide() {
+        if (glideFlow === null) return
+        if (glideOffset < 0.5) {
+          glideOffset = 0
+          if (glideMode === 'style') {
+            if (glideBox !== null) glideBox.style.removeProperty('translate')
+          } else {
+            glideFlow.style.setProperty('--dsm-flow-glide', '0px')
+          }
+          return
+        }
+        if (glideMode === 'style') {
+          if (glideBox !== null) glideBox.style.translate = `0 ${glideOffset.toFixed(2)}px`
+        } else {
+          glideFlow.style.setProperty('--dsm-flow-glide', `${glideOffset.toFixed(2)}px`)
+        }
+      }
+
+      function stopGlideFrame() {
+        if (glideFrame !== 0) { cancelAnimationFrame(glideFrame); glideFrame = 0 }
+        glideLast = 0
+      }
+
+      function resetGlide() {
+        stopGlideFrame()
+        glideOffset = 0
+        applyGlide()
+      }
+
+      function glideStep(now) {
+        glideFrame = 0
+        if (!glideLive()) { resetGlide(); return }
+        const dt = glideLast === 0 ? 16 : Math.min(64, Math.max(1, now - glideLast))
+        glideLast = now
+        glideOffset *= Math.exp(-dt / GLIDE_TAU)
+        if (glideOffset < 0.6) { resetGlide(); return }
+        applyGlide()
+        glideFrame = requestAnimationFrame(glideStep)
+      }
+
+      function onGlideScroll() {
+        if (glideScroller === null) return
+        const top = scrollTopNow(glideScroller)
+        const previous = glideTop
+        glideTop = top
+        if (!glideLive() || glidePointer || performance.now() < glideUserUntil) {
+          resetGlide()
+          return
+        }
+        const delta = top - previous
+        // Upward or huge moves are the reader, a jump or a restore, never the
+        // tail follow; never slide content for those.
+        if (delta < -0.5 || delta > 320) { resetGlide(); return }
+        if (delta <= 0.5) return
+        // Cap the visual lag: beyond a few hundred pixels the virtualizer may
+        // have unmounted the rows the old position would show.
+        glideOffset = Math.min(360, glideOffset + delta)
+        applyGlide()
+        if (glideFrame === 0) {
+          glideLast = 0
+          glideFrame = requestAnimationFrame(glideStep)
+        }
+      }
+
+      function onGlideWheel() {
+        glideUserUntil = performance.now() + 500
+        resetGlide()
+      }
+
+      function onGlidePointerDown() {
+        glidePointer = true
+        glideUserUntil = Infinity
+        resetGlide()
+      }
+
+      function onGlidePointerEnd() {
+        if (!glidePointer) return
+        glidePointer = false
+        glideUserUntil = performance.now() + 350
+      }
+
+      function attachGlide() {
+        const flow = boundFlowEl
+        const scroller = scrollEl
+        if (flow === null || scroller === null || !flow.isConnected || !scroller.isConnected) return
+        if (flow === glideFlow && scroller === glideScroller) return
+        detachGlide()
+        glideFlow = flow
+        glideScroller = scroller
+        glideMode = 'style'
+        glideBox = flow
+        try {
+          if (getComputedStyle(flow).display === 'contents') {
+            const parent = flow.parentElement
+            if (parent !== null && parent.querySelector('[data-composer-seat]') === null) {
+              glideBox = parent
+            } else {
+              // No box of our own and the parent also owns the composer: put
+              // the offset on the rows through the CSS variable instead.
+              glideMode = 'var'
+              flow.setAttribute('data-dsm-flow-glide', '')
+            }
+          }
+        } catch {
+          glideMode = 'style'
+          glideBox = flow
+        }
+        glideTop = scrollTopNow(scroller)
+        glideOffset = 0
+        glideUserUntil = 0
+        glidePointer = false
+        scroller.addEventListener('scroll', onGlideScroll, { passive: true })
+        scroller.addEventListener('wheel', onGlideWheel, { passive: true })
+        scroller.addEventListener('pointerdown', onGlidePointerDown, { passive: true })
+        document.addEventListener('pointerup', onGlidePointerEnd, true)
+        document.addEventListener('pointercancel', onGlidePointerEnd, true)
+        glideCleanup = () => {
+          scroller.removeEventListener('scroll', onGlideScroll)
+          scroller.removeEventListener('wheel', onGlideWheel)
+          scroller.removeEventListener('pointerdown', onGlidePointerDown)
+          document.removeEventListener('pointerup', onGlidePointerEnd, true)
+          document.removeEventListener('pointercancel', onGlidePointerEnd, true)
+        }
+        cancelFollowGlide = resetGlide
+      }
+
+      function detachGlide() {
+        resetGlide()
+        if (typeof glideCleanup === 'function') glideCleanup()
+        glideCleanup = null
+        if (cancelFollowGlide === resetGlide) cancelFollowGlide = () => {}
+        if (glideFlow !== null) {
+          glideFlow.style.removeProperty('--dsm-flow-glide')
+          glideFlow.removeAttribute('data-dsm-flow-glide')
+        }
+        if (glideBox !== null && glideBox !== glideFlow) glideBox.style.removeProperty('translate')
+        if (glideFlow !== null) glideFlow.style.removeProperty('translate')
+        glideFlow = null
+        glideBox = null
+        glideMode = 'style'
+        glideScroller = null
+        glideTop = 0
+        glideUserUntil = 0
+        glidePointer = false
+      }
+
+      function ensureGlide() {
+        if (!turnActive()) { detachGlide(); return }
+        if (glideFlow === null || glideScroller === null) attachGlide()
+      }
+
       /**
        * A wheel or touch means the reader is taking over: release the send
        * bridge hold immediately and let the gesture win. With the row stage
@@ -4033,6 +4437,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }
 
       function detachScroller() {
+        detachGlide()
         if (scrollEl === null) return
         scrollEl.removeEventListener('scroll', trackScroll)
         scrollEl.removeEventListener('wheel', releaseReveal)
@@ -4044,7 +4449,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         detachScroller()
         scrollEl = element
         if (element === null) return
-        atBottom = element.scrollTop + element.clientHeight >= element.scrollHeight - 8
+        atBottom = scrollTopNow(element) + element.clientHeight >= element.scrollHeight - 8
+        attachGlide()
         element.addEventListener('scroll', trackScroll, { passive: true })
         element.addEventListener('wheel', releaseReveal, { passive: true })
         element.addEventListener('touchstart', releaseReveal, { passive: true })
@@ -4057,8 +4463,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // frame. Reacting to the app's own scroll event costs nothing when
         // nobody scrolls.
         if (bridge !== null && bridge.pinned && bridge.drop > 0.5
-          && scrollEl.scrollTop !== bridge.anchor) {
-          scrollEl.scrollTop = bridge.anchor
+          && scrollTopNow(scrollEl) !== bridge.anchor) {
+          setScrollTopNow(scrollEl, bridge.anchor)
           return
         }
         // Conversation surface remounted under us: rebind instead of letting
@@ -4067,7 +4473,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           bindFlow()
           return
         }
-        atBottom = scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 8
+        atBottom = scrollTopNow(scrollEl) + scrollEl.clientHeight >= scrollEl.scrollHeight - 8
         // Release a bridge residual only once the reader is off the floor, so
         // the shrink it causes can never clamp the viewport.
         if (releaseResidual !== null) {
@@ -4101,6 +4507,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         flowTries = 0
         boundFlowEl = flow
         attachScroller(nextScroller)
+        attachGlide()
         if (flowObserver !== null) flowObserver.disconnect()
         flowObserver = new MutationObserver(records => {
           PERF.frame('flow:mutate')
@@ -4111,7 +4518,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
               const host = node === null ? null
                 : (node.nodeType === 1 ? node : node.parentElement)
               const staged = host === null ? null : host.closest('[data-dsm-staged]')
-              if (staged !== null) stage.dirty.add(staged)
+              if (staged !== null) {
+                stage.dirty.add(staged)
+                // A held row stays clamped for the rest of the turn; new text
+                // has to restart the growth pass, not wait for an unrelated
+                // stage candidate.
+                if (stage.items.has(staged)) stageEnsure()
+              }
             }
           }
           const flowDone = PERF.mark('flow:mutate')
@@ -4368,6 +4781,28 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         releaseComposerPin()
         pendingBridge = null
         finishBridge(false)
+        // The old conversation's live tail belongs to the old transcript; a
+        // history load in the new one must not be adopted as a streaming row.
+        liveUntil = 0
+        liveCached = false
+        liveCheckedAt = 0
+        // Re-arm the scroller and the flow immediately. Without this the new
+        // conversation waited for the 1s probe, and a conversation that was
+        // already streaming when the user switched back did not follow at all.
+        detachGlide()
+        switchAt = performance.now()
+        boundFlowEl = null
+        bindFlow()
+        adoptLiveRow()
+        if (sessionRebind !== 0) clearTimeout(sessionRebind)
+        sessionRebind = window.setTimeout(() => {
+          sessionRebind = 0
+          // The surface may still have been fading in at the first rAF.
+          boundFlowEl = null
+          bindFlow()
+          adoptLiveRow()
+          ensureGlide()
+        }, 260)
       })
 
       // A low-frequency probe keeps the controller attached: the conversation
@@ -4375,12 +4810,15 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       // capped first bind, and without this the reveal and the bridge would go
       // quietly dead for the rest of the session.
       let watch = 0
+      let sessionRebind = 0
+      let switchAt = 0
       document.addEventListener('keydown', onInput, true)
       document.addEventListener('input', onDraftInput, true)
       document.addEventListener('click', onClick, true)
       bindFlow()
       bindButtons()
       bindCard()
+      const initialAdopt = window.setTimeout(() => { adoptLiveRow() }, 600)
       watch = window.setInterval(() => {
         if (document.hidden) return
         const staleFlow = boundFlowEl === null || !boundFlowEl.isConnected
@@ -4392,11 +4830,21 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           if (busy) turnIdleTicks = 0
           else if (++turnIdleTicks >= 2) { turnOpen = false; turnIdleTicks = 0; PERF.closeTurn() }
         }
+        // The row stage holds the live tail row clamped so later text keeps
+        // playing. Once the turn is over (including its 4s tail) the clamp and
+        // the smoother must go, or a finished row would swallow future growth.
+        if (turnActive()) ensureGlide()
+        else detachGlide()
+        if (!turnActive()) releaseHeld()
+        if (turnActive() && stage.items.size === 0
+          && switchAt !== 0 && performance.now() - switchAt < 3000) adoptLiveRow()
       }, 1000)
       return () => {
         unsubscribeSession()
         if (draftSyncTimer !== 0) { clearTimeout(draftSyncTimer); draftSyncTimer = 0 }
         if (watch !== 0) clearInterval(watch)
+        if (sessionRebind !== 0) { clearTimeout(sessionRebind); sessionRebind = 0 }
+        if (initialAdopt !== 0) clearTimeout(initialAdopt)
         document.removeEventListener('keydown', onInput, true)
         document.removeEventListener('input', onDraftInput, true)
         document.removeEventListener('click', onClick, true)
@@ -4845,14 +5293,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // hold, back-to-bottom): its write wins for the duration.
         if (viewportHeld()) return
         const floor = floorOf(scroller)
-        if (floor - scroller.scrollTop <= 0.5) return
-        scroller.scrollTop = floor
-        lastPinTop = scroller.scrollTop
+        if (floor - scrollTopNow(scroller) <= 0.5) return
+        setScrollTopNow(scroller, floor)
+        lastPinTop = scrollTopNow(scroller)
       }
 
       function recomputeFollow() {
         if (scroller === null) return
-        const away = floorOf(scroller) - scroller.scrollTop
+        const away = floorOf(scroller) - scrollTopNow(scroller)
         if (away > FOLLOW_AWAY) follow = false
         else if (away <= FOLLOW_BACK) follow = true
       }
@@ -4862,8 +5310,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Ignore the echo of our own pin by value, not by time: while streaming
         // the floor grows every frame, so a time window would swallow every
         // real scroll made by the reader and latch them to the tail.
-        if (Math.abs(scroller.scrollTop - lastPinTop) <= 1) return
-        lastPinTop = scroller.scrollTop
+        if (Math.abs(scrollTopNow(scroller) - lastPinTop) <= 1) return
+        lastPinTop = scrollTopNow(scroller)
         recomputeFollow()
       }
 
@@ -5082,7 +5530,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.4.0 active (18 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.5.0 active (18 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only
