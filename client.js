@@ -1,0 +1,5155 @@
+/**
+ * dsh-better-UI&Motion — Client half.
+ *
+ * One lazy client module: a stylesheet plus a set of independent controllers,
+ * every one owned by its own `ctx.effect` and returning a disposer.
+ *
+ * Layout of this file (search for the §-banners):
+ *   § 0  Stylesheet          — tokens and static CSS (no JS state)
+ *   § 1  Shared primitives   — capability guards, motion switches, helpers
+ *   § 2  Settings layer      — pure store (read/sanitize/apply) + page
+ *   § 3  Disclosure          — process groups, tool cards, context rows, turns
+ *   § 4  Model switcher      — trigger/menu marking, label swap, effort pane
+ *   § 5  Composer            — glass seat, header glass, approval morph
+ *   § 6  Send timeline       — card height, send bridge, flow scroll reveal
+ *   § 7  Overlays & chrome   — exit ghosts, todo/dock heights, back-to-bottom
+ *   § 8  Streaming reveal    — paragraph catch-up manager, first-token hint
+ *   § 9  Module entry        — `apply()` wiring every controller
+ *
+ * Invariants every controller must keep:
+ *   - Guard capabilities (WAAPI, ResizeObserver, rAF, matchMedia) BEFORE
+ *     attaching any listener, so a mid-install throw cannot leak a half-built
+ *     controller (the wrapper in `apply()` can only dispose what the
+ *     installer managed to return).
+ *   - Every timer / frame / observer / listener is tracked and released in
+ *     the disposer; every WAAPI animation cleans up on BOTH `onfinish` and
+ *     `oncancel`.
+ *   - Retrying locators are capped; a surface that never mounts must not
+ *     poll forever. Handlers that can re-enter a binder reset its budget.
+ *   - Selectors use only DOM contracts the host publishes (`data-*`, `role`,
+ *     `aria-*`); a renamed contract degrades to "no animation".
+ *   - Nothing here writes layout the host measures (row boxes, toolbars): the
+ *     only layout property this module touches is the height it explicitly
+ *     owns (composer card, todo/dock panels, approval seat).
+ */
+window.__ModuleLoader__.load({
+  id: 'dsh-better-ui-motion',
+  factory(require) {
+    const STYLE_ID = 'dsh-flow-motion-styles'
+
+    const CSS = `
+/* ==========================================================================
+   Tokens
+   ------------------------------------------------------------------------
+   Every duration is multiplied by --dsm-scale, so setting it to 0 turns the
+   whole layer off (for example \`.dsh-motion-off { --dsm-scale: 0 }\`).
+   ========================================================================== */
+:root {
+  --dsm-scale: 1;
+  --dsm-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dsm-ease-soft: cubic-bezier(0.32, 0.72, 0, 1);
+  --dsm-ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
+  --dsm-ease-in-out: cubic-bezier(0.76, 0, 0.24, 1);
+  --dsm-t-1: calc(130ms * var(--dsm-scale));
+  --dsm-t-2: calc(230ms * var(--dsm-scale));
+  --dsm-t-3: calc(340ms * var(--dsm-scale));
+  --dsm-t-4: calc(480ms * var(--dsm-scale));
+  --dsm-blur: 8px;
+  /* Must match SETTINGS_DEFAULTS (alpha 40, dark derived at 80%). The settings
+     store overwrites these inline on <html>; the tokens here are the fallback
+     for the brief before JS runs. */
+  --dsm-glass-alpha: 40%;
+  --dsm-glass-alpha-dark: 32%;
+}
+
+/* ==========================================================================
+   Type rendering (static: no motion required for these)
+   ========================================================================== */
+:is([data-chat-flow], [data-slot="conversation.chat.flow"]) {
+  font-kerning: normal;
+  font-variant-ligatures: common-ligatures contextual;
+  text-rendering: optimizeLegibility;
+}
+
+:is([data-chat-flow], [data-slot="conversation.chat.flow"]) :is(p, li, blockquote, td, th) {
+  text-wrap: pretty;
+}
+
+:is([data-chat-flow], [data-slot="conversation.chat.flow"]) :is(h1, h2, h3, h4, h5, h6) {
+  text-wrap: balance;
+}
+
+:is([data-chat-flow], [data-slot="conversation.chat.flow"]) :is(pre, code, kbd, samp) {
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+}
+
+/* ==========================================================================
+   Motion
+   ========================================================================== */
+@media (prefers-reduced-motion: no-preference) {
+
+  /* --- Keyframes ------------------------------------------------------- */
+  /* Only the text-block settle remains live. Row/group-header/prose entrance
+     keyframes were removed on purpose: the kill block near the settings rules
+     (animation: none !important on row seats) is the contract, and new rows
+     are revealed by scrolling, not by element entrances. Keeping dead rules
+     around them only invited a repaint cascade on every inserted node. */
+  /* Type size and prose colour ease instead of jumping: changing the font-size
+     preference or the theme re-settles the transcript on one curve. */
+  [data-chat-flow-kind="assistant-step"]
+    :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, code, table, td, th) {
+    /* Colour only: font-size and line-height are layout properties, and
+       transitioning them reflows the whole transcript on every theme or
+       type-size change. */
+    transition: color var(--dsm-t-2) var(--dsm-ease-soft);
+  }
+
+  /* Inner block entrances were removed with the CSS keyframes: the row
+     entrance and the streaming reveal already carry the motion, and a
+     keyframe here replayed whenever the app re-rendered a tool card. */
+
+  /* --- Streaming caret -------------------------------------------------
+     Removed: the blinking caret read as a typewriter effect. The stream is
+     left completely unanimated; only the settled block keeps its entrance. */
+
+  /* --- Tool cards ------------------------------------------------------ */
+  /* Lifecycle colours and icon fills cross-fade, and disclosure chevrons keep
+     one timing across the card. Opacity and layout stay with the app. */
+  [data-chat-call-id] :is(svg, span, button) {
+    transition:
+      color var(--dsm-t-2) var(--dsm-ease-soft),
+      background-color var(--dsm-t-2) var(--dsm-ease-soft),
+      border-color var(--dsm-t-2) var(--dsm-ease-soft),
+      fill var(--dsm-t-2) var(--dsm-ease-soft),
+      transform var(--dsm-t-2) var(--dsm-ease-soft),
+      scale var(--dsm-t-1) var(--dsm-ease-spring);
+  }
+
+  [data-chat-call-id] :is(button, summary, [role="button"]):active {
+    scale: 0.985;
+  }
+
+  /* --- Process group header -------------------------------------------- */
+  [data-step-process] > div > button {
+    transition:
+      color var(--dsm-t-1) var(--dsm-ease-soft),
+      background-color var(--dsm-t-2) var(--dsm-ease-soft),
+      transform var(--dsm-t-2) var(--dsm-ease-soft),
+      scale var(--dsm-t-1) var(--dsm-ease-spring);
+  }
+
+  [data-step-process] > div > button:active {
+    scale: 0.99;
+  }
+
+  /* --- Controls and prose links ---------------------------------------- */
+  :is(
+    [data-chat-flow],
+    [data-slot="conversation.chat.flow"],
+    [data-slot="conversation.composer.bar"]
+  ) :is(button, summary, [role="button"]) {
+    transition:
+      color var(--dsm-t-1) var(--dsm-ease-soft),
+      background-color var(--dsm-t-2) var(--dsm-ease-soft),
+      border-color var(--dsm-t-2) var(--dsm-ease-soft),
+      transform var(--dsm-t-2) var(--dsm-ease-soft),
+      scale var(--dsm-t-1) var(--dsm-ease-spring);
+  }
+
+  :is(
+    [data-chat-flow],
+    [data-slot="conversation.chat.flow"],
+    [data-slot="conversation.composer.bar"]
+  ) :is(button, [role="button"]):active {
+    scale: 0.982;
+  }
+
+  :is([data-chat-flow], [data-slot="conversation.chat.flow"]) a {
+    transition:
+      color var(--dsm-t-1) var(--dsm-ease-soft),
+      text-decoration-color var(--dsm-t-1) var(--dsm-ease-soft),
+      text-underline-offset var(--dsm-t-1) var(--dsm-ease-soft);
+  }
+}
+
+/* ==========================================================================
+   App motion base
+   ------------------------------------------------------------------------
+   One easing layer for the app's controls and overlay surfaces. :where()
+   keeps it at zero specificity, so a component's own rules always win and
+   this layer only fills what would otherwise switch instantly.
+   ========================================================================== */
+
+/* ==========================================================================
+   Composer glass
+   ------------------------------------------------------------------------
+   The composer card becomes a translucent frosted surface with a light rim.
+   The composer seat paints an opaque fade over the transcript by default;
+   softening it lets the backdrop blur sample the conversation instead of a
+   flat color. The card is the only element that paints glass, so the dock and
+   the rest of the footer keep their own surface.
+   ========================================================================== */
+/* The composer seat paints an opaque fade over the transcript. The app marks
+   it with the data-composer-seat attribute; soften that layer so the card's
+   blur samples the conversation instead of a flat color. */
+[data-composer-seat],
+[data-dsm-composer-seat] {
+  background: linear-gradient(
+    180deg,
+    transparent 0px,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 26%, transparent) 100%
+  ) !important;
+}
+
+[data-composer-card] {
+  /* Containing block for the ::before rim (position:absolute inset:0). Without
+     this the rim anchors to the nearest positioned ancestor when the host
+     card is static. */
+  position: relative;
+  /* Tighter seam between the draft area and the toolbar row. */
+  gap: 2px;
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) var(--dsm-glass-alpha, 40%), transparent);
+  background-image:
+    radial-gradient(120% 90% at 50% -40%, rgba(255, 255, 255, 0.16), transparent 58%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.07), transparent 22%, rgba(0, 0, 0, 0.10) 100%);
+  -webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(130%);
+  backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(130%);
+  box-shadow:
+    var(--dsw-elevation-soft),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+    inset 0 -14px 30px -22px rgba(0, 0, 0, 0.6),
+    0 30px 80px -30px rgba(0, 0, 0, 0.65);
+}
+
+/* Host dark marker is data-ds-dark-theme (verified in the installed build);
+   the former body[data-theme='dark'] selector never matched and is gone. */
+body[data-ds-dark-theme] [data-composer-card] {
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) var(--dsm-glass-alpha-dark, 32%), transparent);
+}
+
+[data-composer-card]:focus-within {
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) calc(var(--dsm-glass-alpha, 40%) + 6%), transparent);
+}
+
+/* Monochrome liquid-glass rim: one directional hairline of light along the
+   upper edge, fading to a faint seam lower down. No brand tint, one pixel. */
+[data-composer-card]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  box-shadow: inset 0 0 0 1px transparent;
+  background-image: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.46) 0%,
+    rgba(255, 255, 255, 0.08) 22%,
+    rgba(255, 255, 255, 0.02) 50%,
+    rgba(255, 255, 255, 0.18) 78%,
+    rgba(255, 255, 255, 0.06) 100%
+  );
+  background-size: 240% 100%;
+  background-position: 0% 50%;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+body:not([data-ds-dark-theme]) [data-composer-card]::before {
+  background-image: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.7) 0%,
+    rgba(0, 0, 0, 0.05) 22%,
+    rgba(0, 0, 0, 0.02) 50%,
+    rgba(255, 255, 255, 0.42) 78%,
+    rgba(0, 0, 0, 0.04) 100%
+  );
+}
+
+/* ==========================================================================
+   User message glass
+   ------------------------------------------------------------------------
+   The host marks the user bubble with [data-message-bubble], so the style
+   does not depend on a hashed class. It wears the same translucent surface,
+   blur and rim as the composer card, and the glass switch turns both off
+   together.
+   ========================================================================== */
+[data-message-bubble] {
+  position: relative;
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) var(--dsm-glass-alpha, 40%), transparent) !important;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.06), transparent 70%);
+  -webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(130%);
+  backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(130%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 12px 34px -26px rgba(0, 0, 0, 0.6);
+}
+
+body[data-ds-dark-theme] [data-message-bubble] {
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) var(--dsm-glass-alpha-dark, 32%), transparent) !important;
+}
+
+/* The same one-pixel rim the composer card draws, on the bubble radius. */
+[data-message-bubble]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.36), rgba(255, 255, 255, 0.04) 40%, rgba(255, 255, 255, 0.16));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+html[data-dsm-glass='off'] [data-message-bubble] {
+  background-color: var(--dsw-specific-bubble) !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+
+html[data-dsm-glass='off'] [data-message-bubble]::before {
+  content: none !important;
+}
+
+/* ==========================================================================
+   Conversation header glass
+   ------------------------------------------------------------------------
+   The host renders exactly one header[data-window-drag]: the conversation
+   column header (title row + tabs). It is a flex child, so it reserves 76px
+   and the transcript starts below it — painting it translucent would only
+   sample the column's flat background. To let the transcript show through the
+   way the composer does, the header is lifted out of flow, overlaid on the
+   column, and the scroll body gains a matching top padding so rows travel
+   *under* the glass and stay visible above it.
+
+   Degradation: without :has() or backdrop-filter the rules are dropped and
+   the header stays exactly as the host laid it out.
+   ========================================================================== */
+div[data-phase]:has(header[data-window-drag]) {
+  /* Positioning context the lifted header anchors to. The host already sets
+     position: relative here; repeating it keeps the rule self-contained. */
+  position: relative;
+}
+
+/* Descendant matching, not the direct-child combinator: a slot may wrap the
+   header in one element, and the rule must not silently disappear if it does.
+   The host renders exactly one [data-window-drag] in the whole document.
+
+   Light theme paints no black at all: the bar is the glass fill plus a faint
+   white lift at the bottom edge. The dark theme keeps the heavy scrim below
+   (50% at the top, gone by ~72%), because black over a dark surface reads as
+   depth instead of a shadow. The host's 0.5px divider is removed in both. */
+div[data-phase='active']:has(header[data-window-drag]) header[data-window-drag] {
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 30;
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) var(--dsm-glass-alpha, 40%), transparent);
+  background-image:
+    linear-gradient(
+      180deg,
+      transparent 0%,
+      transparent 74%,
+      color-mix(in srgb, #fff 6%, transparent) 100%
+    ),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05), transparent 86%);
+  -webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(130%);
+  backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(130%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  /* No seam between the lifted header and the transcript. */
+  border-bottom: none;
+  transition:
+    background-color var(--dsm-t-2) var(--dsm-ease-soft),
+    box-shadow var(--dsm-t-2) var(--dsm-ease-soft);
+}
+
+/* Dark theme keeps the heavy top scrim. */
+body[data-ds-dark-theme] div[data-phase='active']:has(header[data-window-drag]) header[data-window-drag] {
+  background-image:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, #000 50%, transparent) 0%,
+      color-mix(in srgb, #000 22%, transparent) 34%,
+      transparent 72%,
+      color-mix(in srgb, #fff 5%, transparent) 100%
+    ),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05), transparent 86%);
+}
+
+/* Keep the first rows clear of the lifted header. The height is measured by
+   the header controller and published as --dsm-header-h; 76px is the host's
+   own minimum, so the fallback matches before JS runs. */
+div[data-phase='active']:has(header[data-window-drag]) [data-conversation-scroll] {
+  padding-top: var(--dsm-header-h, 76px);
+}
+
+/* The glass switch owns both surfaces. */
+html[data-dsm-glass='off'] div[data-phase]:has(header[data-window-drag]) header[data-window-drag] {
+  background-color: var(--dsw-alias-bg-base) !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+
+/* Model-retry rows are a native <details>; the controller animates the height,
+   so the details box must clip while it runs. Idle state is untouched. */
+[data-chat-flow-kind='model-retry'] details[data-dsm-animating] {
+  overflow: hidden;
+}
+
+/* ==========================================================================
+   Model switcher
+   ------------------------------------------------------------------------
+   Controlled by the client controller: it marks the composer trigger and the
+   portaled dropdown with data-dsm-model-trigger / data-dsm-model-menu, so the
+   styles do not depend on the package's internal style variable.
+   ========================================================================== */
+[data-dsm-model-menu] {
+  border-radius: 14px;
+}
+
+[data-dsm-model-menu] :is([role="menuitem"], [role="menuitemradio"]) {
+  border-radius: 9px;
+}
+
+[data-dsm-model-menu] [role="menuitemradio"][aria-checked="true"] {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 9%, transparent);
+}
+
+[data-dsm-model-menu] [role="menuitemradio"][aria-checked="true"]:hover,
+[data-dsm-model-menu] [role="menuitemradio"][aria-checked="true"][data-highlighted] {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+}
+
+[data-dsm-model-menu] [role="menuitemradio"][aria-checked="true"] > span:last-child svg {
+  color: var(--dsw-alias-brand-primary);
+}
+
+[data-dsm-model-menu] :has(> [role="searchbox"]) {
+  border-radius: 9px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+[data-dsm-model-menu] :has(> [role="searchbox"]:focus) {
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent);
+}
+
+/* Reasoning effort: host-native presentation restored (see MEMORY §三). The
+   controller only marks the track, which the overlay ghosts read to tell a
+   menu that stays open after a pick from one that closes. A thumb left behind
+   by an older generation is still suppressed so it can never paint. */
+
+[data-dsm-effort-thumb] {
+  display: none !important;
+}
+
+/* ==========================================================================
+   Composer statistics row
+   ------------------------------------------------------------------------
+   The row under the composer card (turn/step counters, tokens, cache hit and
+   the context meter) rides the transcript; without a surface its tiny values
+   become unreadable when context scrolls behind it. One frosted pill wraps the
+   whole row, so the entries stay merged instead of splitting per control.
+   ========================================================================== */
+[data-composer-dock]:not(:empty) {
+  box-sizing: border-box;
+  /* 7px above the card; the composer root already pads 4px below, so 3px here
+     makes the visible gap equal on both sides. */
+  margin: 13px 0 3px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) 74%, transparent);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  backdrop-filter: blur(10px) saturate(140%);
+  box-shadow:
+    0 0 0 0.5px var(--dsw-alias-border-l1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 6px 18px -12px rgba(0, 0, 0, 0.45);
+}
+
+/* Staged playback: the element is the box.  keeps the box
+   unscrollable and scrollbar-free while scrollHeight still reports the full
+   laid-out content; the mask band is driven by --dsm-stage-fade (px), which
+   the controller ramps in over 150ms and retires over 220ms once the box has
+   reached its content height. */
+/* Clip with a mask, never with overflow: the stage must not create a block
+   formatting context. An overflow value other than visible stops the element's
+   children from collapsing their top margin through it, so the box measures
+   differently while staged and every removal of the attribute would shift the
+   row by that margin — the jump this avoids. A mask that covers exactly the
+   border box (no-repeat, 100% 100%) clips the same way without touching
+   layout. */
+[data-dsm-staged] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--dsm-stage-fade, 0px)), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--dsm-stage-fade, 0px)), transparent 100%);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+}
+
+/* The draft has no scrollbar at all until it actually overflows its height
+   cap; the controller sets data-dsm-draft-scrolls at exactly that moment, so
+   the bar never appears (and never reserves room) while the text fits. */
+[data-composer-card] [data-input-scroll] {
+  scrollbar-width: none;
+  /* Reserve the bar's column at all times: showing or hiding it must never
+     change the text width, or the draft re-wraps, the card resizes and the
+     height animation restarts — the bounce this fixes. */
+  scrollbar-gutter: stable;
+}
+
+[data-composer-card] [data-input-scroll]::-webkit-scrollbar {
+  display: none;
+}
+
+[data-composer-card][data-dsm-draft-scrolls] [data-input-scroll] {
+  scrollbar-width: thin;
+  scrollbar-color: var(--dsw-alias-scrollbar-bg-l2, rgba(128, 128, 128, 0.4)) transparent;
+}
+
+[data-composer-card][data-dsm-draft-scrolls] [data-input-scroll]::-webkit-scrollbar {
+  display: block;
+  width: 6px;
+  height: 6px;
+}
+
+[data-composer-card][data-dsm-draft-scrolls] [data-input-scroll]::-webkit-scrollbar-thumb {
+  background: var(--dsw-alias-scrollbar-bg-l2, rgba(128, 128, 128, 0.4));
+  border-radius: 999px;
+}
+
+[data-composer-card][data-dsm-draft-scrolls] [data-input-scroll]::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+body[data-ds-dark-theme] [data-composer-dock]:not(:empty) {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) 80%, transparent);
+}
+
+/* ==========================================================================
+   Settings switches
+   ------------------------------------------------------------------------
+   The settings page writes data attributes and custom properties here; each
+   feature can be turned off without uninstalling the bundle.
+   ========================================================================== */
+html[data-dsm-glass='off'] [data-composer-card] {
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1)) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: var(--dsw-elevation-soft) !important;
+}
+
+html[data-dsm-glass='off'] [data-composer-card]::before {
+  content: none !important;
+}
+
+html[data-dsm-glass='off'] [data-composer-seat],
+html[data-dsm-glass='off'] [data-dsm-composer-seat] {
+  background: var(--dsw-alias-bg-base) !important;
+}
+
+html[data-dsm-glass='off'] [data-composer-dock]:not(:empty) {
+  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html[data-dsm-motion='off'] {
+  --dsm-scale: 0;
+}
+
+/* The scale token zeroes every scaled duration, but these two loops and the
+   entrance do not use it in the same way: stop them explicitly so the switch
+   really means "no motion". */
+html[data-dsm-motion='off'] [data-dsm-first-token],
+html[data-dsm-motion='off'] [data-composer-card]::before {
+  animation: none !important;
+}
+
+html[data-dsm-overlays='off'] :where(
+    [role="menu"],
+    [role="listbox"],
+    [role="dialog"],
+    [role="alertdialog"],
+    [role="tooltip"],
+    [data-dsm-model-menu]
+  ) {
+  animation: none !important;
+}
+
+html[data-dsm-model='off'] [data-dsm-model-menu],
+html[data-dsm-model='off'] [data-dsm-model-menu] * {
+  animation: none !important;
+}
+
+html[data-dsm-chat='off'] [data-dsm-first-token] {
+  animation: none !important;
+}
+
+/* disclosures=off is enforced in JS (the disclosure controller returns early);
+   row entrances are already unconditionally killed below, so no CSS rule here. */
+
+/* Experimental lazy rows: the browser keeps an intrinsic placeholder for rows
+   outside the viewport and renders them when they scroll back in. The auto
+   keyword remembers each row's last rendered size, so heights do not jump
+   after the first visit. Off by default; the settings page toggles it. */
+html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-step-process-content]) > :is(
+    [data-chat-flow-kind],
+    [data-chat-group-key]
+  ) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 140px;
+}
+
+/* Only rows that were truly inserted after the observer attached carry the
+   marker; existing and re-rendered rows never replay the entrance. The marker
+   lands on the row itself (its seat keeps animation: none), so the pop never
+   touches the box the app measures. Keyframes live in the reduced-motion
+   block below, so an OS-level "reduce motion" removes the entrance entirely. */
+/* The live "deep diving / elapsed" status line is not painted, but it stays in
+   the accessibility tree: it is the host's only live region for a long tool
+   phase, and removing it outright would silence progress for screen readers. */
+[data-chat-running] {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  clip-path: inset(50%) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+/* First-token placeholder styled like a process-group header row. */
+[data-dsm-first-token] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 6px;
+  padding: 0;
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  color: var(--dsw-alias-label-tertiary);
+  animation: dsm-first-token-pulse calc(1400ms * var(--dsm-scale, 1)) var(--dsm-ease-in-out) infinite;
+}
+
+[data-dsm-first-token]::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.6;
+}
+
+/* New rows are revealed by the flow scroll, not by element entrances. Killing
+   the remaining keyframes prevents an outer repaint cascade when a running
+   step inserts DOM inside a tag/group. */
+:is([data-slot="conversation.chat.flow"], [data-step-process-content])
+  > [data-chat-flow-kind] > [data-slot="conversation.chat.node"],
+[data-chat-group-key] > div:first-child,
+[data-chat-flow-kind="assistant-step"] :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, table),
+[data-chat-running] > :last-child {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Shared overlay entrances for every surface the app portals. */
+  @keyframes dsm-glass-sheen {
+    0%, 100% { background-position: 0% 50%; }
+    50%      { background-position: 100% 50%; }
+  }
+  @keyframes dsm-first-token-pulse {
+    0%, 100% { opacity: 0.45; }
+    50%      { opacity: 0.95; }
+  }
+  /* --- App base layer ------------------------------------------------ */
+  /* Hover, focus and state colours cross-fade instead of snapping. Zero
+     specificity keeps every component's own transition authoritative. */
+  :where(button, [role="button"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="option"], a, summary) {
+    transition:
+      background-color var(--dsm-t-1) var(--dsm-ease-soft),
+      color var(--dsm-t-1) var(--dsm-ease-soft),
+      border-color var(--dsm-t-1) var(--dsm-ease-soft),
+      box-shadow var(--dsm-t-2) var(--dsm-ease-soft),
+      opacity var(--dsm-t-1) var(--dsm-ease-soft),
+      scale var(--dsm-t-1) var(--dsm-ease-spring);
+  }
+
+  :where(button, [role="button"]):active {
+    scale: 0.985;
+  }
+
+  :where(input, textarea, select) {
+    transition:
+      background-color var(--dsm-t-1) var(--dsm-ease-soft),
+      border-color var(--dsm-t-1) var(--dsm-ease-soft),
+      box-shadow var(--dsm-t-2) var(--dsm-ease-soft);
+  }
+
+  /* Menus, dialogs and tooltips are entered by the JS surface controller
+     (installSurfaceMotion). CSS keyframes could not be cancelled, so a surface
+     React re-rendered kept replaying or froze mid-entrance — the flash this
+     refactor removes. */
+
+  /* The glass rim is still at rest; it only catches the light while the
+     composer owns focus. */
+  [data-composer-card]::before {
+    animation: none;
+  }
+
+  [data-composer-card]:focus-within::before {
+    /* One sweep per focus instead of a forever loop: background-position is
+       not composited, so an infinite sheen repaints the rim for the whole
+       session. The opt-in always mode below keeps the loop. */
+    animation: dsm-glass-sheen calc(9s * var(--dsm-scale, 1)) var(--dsm-ease-in-out) 1;
+  }
+
+  html[data-dsm-sheen='always'] [data-composer-card]::before {
+    animation: dsm-glass-sheen calc(9s * var(--dsm-scale, 1)) var(--dsm-ease-in-out) infinite !important;
+  }
+
+  html[data-dsm-sheen='off'] [data-composer-card]:focus-within::before {
+    animation: none !important;
+  }
+
+  [data-composer-card] {
+    transition:
+      background-color calc(320ms * var(--dsm-scale, 1)) var(--dsm-ease-soft),
+      box-shadow calc(320ms * var(--dsm-scale, 1)) var(--dsm-ease-soft);
+  }
+
+  /* Focus ring lives on the rim layer so it fades independently of the card's
+     own elevation shadow, which the app may rewrite on focus. */
+  [data-composer-card]::before {
+    transition: box-shadow calc(380ms * var(--dsm-scale, 1)) var(--dsm-ease-soft);
+  }
+
+  [data-composer-card]:focus-within::before {
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.18),
+      0 0 0 1px rgba(255, 255, 255, 0.12);
+  }
+
+  /* --- Model switcher ------------------------------------------------ */
+  /* Trigger: eased hover chrome, a softer press, and a chevron that rides the
+     same curve instead of the app's 120ms snap. */
+  [data-dsm-model-trigger] {
+    transition:
+      background-color var(--dsm-t-1) var(--dsm-ease-soft),
+      color var(--dsm-t-1) var(--dsm-ease-soft),
+      box-shadow var(--dsm-t-2) var(--dsm-ease-soft),
+      scale var(--dsm-t-1) var(--dsm-ease-spring);
+  }
+
+  /* The host owns the chip's idle/hover/selected fills; only motion is added. */
+
+  [data-dsm-model-trigger]:active {
+    scale: 0.98;
+  }
+
+  [data-dsm-model-trigger] > svg:last-child {
+    transition: transform var(--dsm-t-2) var(--dsm-ease-spring);
+  }
+
+  /* Rows: hover and keyboard highlight cross-fade instead of filling at once. */
+  [data-dsm-model-menu] :is([role="menuitem"], [role="menuitemradio"]) {
+    transition:
+      background-color var(--dsm-t-1) var(--dsm-ease-soft),
+      color var(--dsm-t-1) var(--dsm-ease-soft),
+      transform var(--dsm-t-2) var(--dsm-ease-out);
+  }
+
+  [data-dsm-model-menu] :is([role="menuitem"], [role="menuitemradio"]) svg {
+    transition: transform var(--dsm-t-2) var(--dsm-ease-out);
+  }
+
+  [data-dsm-model-menu] [role="menuitem"]:hover svg:last-child {
+    transform: translateX(2px);
+  }
+
+  [data-dsm-model-menu] :has(> [role="searchbox"]) {
+    transition:
+      background-color var(--dsm-t-1) var(--dsm-ease-soft),
+      box-shadow var(--dsm-t-2) var(--dsm-ease-soft);
+  }
+
+  /* The dropdown entrance and its row stagger are JS (markMenu → menuMotion),
+     so a re-render cannot replay them and no fill outlives the menu. */
+
+  /* Effort rows are host-native; no plugin transitions on the track/thumb. */
+}
+`
+
+    /**
+     * Safety net: paint the stylesheet as soon as the module evaluates. The
+     * apply() effect below owns its lifetime, but a failure in any optional
+     * controller (settings page, React lookup) must never cost the visuals.
+     */
+    if (typeof document !== 'undefined') {
+      try {
+        document.getElementById(STYLE_ID)?.remove()
+        const early = document.createElement('style')
+        early.id = STYLE_ID
+        early.setAttribute('data-dsh-flow-motion', '')
+        early.textContent = CSS
+        ;(document.head ?? document.documentElement).append(early)
+      } catch { /* the apply() effect retries the same injection */ }
+    }
+
+    /* ================================================================== *
+     * § 1 · Shared primitives
+     * Capability guards, motion switches and the one honest layout helper
+     * (panel height) that several controllers share.
+     * ================================================================== */
+
+    /** One curve for the layout animations, matching the stylesheet. */
+    const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)'
+    const OPEN_MS = 340
+    const CLOSE_MS = 260
+
+    /* ------------------------------------------------------------------ *
+     * Shared primitives (decoupling layer).
+     *
+     * Controllers depend only on these helpers for capability checks,
+     * reduced-motion and height animation ownership, instead of each
+     * re-implementing (and inconsistently cleaning up) the same logic.
+     * ------------------------------------------------------------------ */
+
+    /**
+     * The one conversation scroller. Every controller resolves it here so they
+     * can never end up writing to different elements.
+     */
+    function resolveConversationScroller() {
+      if (typeof document === 'undefined') return null
+      const marked = document.querySelector('[data-conversation-scroll]')
+      if (marked !== null) return marked
+      let node = document.querySelector('[data-chat-flow]')
+      while (node !== null) {
+        const style = getComputedStyle(node)
+        if (/(auto|scroll|overlay)/.test(style.overflowY)
+          && node.scrollHeight > node.clientHeight + 4) return node
+        node = node.parentElement
+      }
+      return null
+    }
+
+    /**
+     * JS motion engine.
+     *
+     * Every JS-driven animation in this bundle goes through one of these: the
+     * engine owns the WAAPI animation, settles it exactly once on finish OR
+     * cancel, and cancels the whole set when its controller is disposed. That
+     * is what CSS keyframes could not give us — a keyframe keeps running (or
+     * keeps its fill) after React has already replaced the node, which is the
+     * flash we kept chasing.
+     *
+     * The `enter` method is the entrance primitive: the start state travels in
+     * the animation itself (never as inline style), so nothing is painted in
+     * the start state and nothing lingers in the after state. With no fill the
+     * element ends exactly at its own computed style.
+     */
+    function createMotionEngine() {
+      const entries = new Set()
+      let disposed = false
+
+      function retire(entry) {
+        if (!entries.delete(entry)) return
+        if (typeof entry.cleanup === 'function') entry.cleanup()
+        try { entry.animation.cancel() } catch { /* already settled */ }
+      }
+
+      function adopt(animation, cleanup) {
+        const entry = { animation, cleanup }
+        entries.add(entry)
+        const settle = () => retire(entry)
+        animation.onfinish = settle
+        animation.oncancel = settle
+        return entry
+      }
+
+      return {
+        /** Play one animation; returns null when the engine or WAAPI cannot. */
+        play(element, keyframes, options, cleanup) {
+          if (disposed || element === null) return null
+          const animation = safeAnimate(element, keyframes, options)
+          if (animation === null) return null
+          return adopt(animation, cleanup)
+        },
+        /**
+         * Entrance: fade + travel + a hint of scale, ending on the element's
+         * own style. The caller supplies only the offsets that differ per
+         * surface; the animation carries its own start state, so nothing is
+         * painted before it starts and nothing lingers after it ends.
+         */
+        enter(element, from, options, cleanup) {
+          if (disposed || element === null) return null
+          const start = { opacity: 0, translate: '0 0', scale: 1 }
+          if (from !== undefined) Object.assign(start, from)
+          return this.play(element, [start, { opacity: 1, translate: '0 0', scale: 1 }], options, cleanup)
+        },
+        /** Cancel everything this engine started. Safe to call twice. */
+        dispose() {
+          if (disposed) return
+          disposed = true
+          for (const entry of [...entries]) retire(entry)
+          entries.clear()
+        },
+      }
+    }
+
+    /**
+     * Conversation switches, announced to every controller.
+     *
+     * The host replaces the transcript wholesale when another session is
+     * opened. Every controller keeps per-element state (revealed heights, the
+     * stage queue, the pinned composer), and that state belongs to the
+     * previous transcript. One observer detects the switch, announces it, and
+     * plays the incoming conversation in.
+     */
+    const sessionSignal = {
+      epoch: 0,
+      listeners: new Set(),
+      subscribe(listener) {
+        sessionSignal.listeners.add(listener)
+        return () => sessionSignal.listeners.delete(listener)
+      },
+      notify() {
+        sessionSignal.epoch += 1
+        for (const listener of sessionSignal.listeners) {
+          try { listener() } catch { /* one controller cannot break the rest */ }
+        }
+      },
+    }
+
+    /**
+     * Opt-in sampling for the send path.
+     *
+     * Off by default and inert when off (every entry point returns before
+     * touching the clock). Turn it on in the console with
+     * `__dsmPerf.enable()`, or persist it with
+     * `localStorage.setItem('dsm-perf', '1')` and reload. A send opens a
+     * window; when the window closes the collected table, the long frames and
+     * the layout read counters are printed. `__dsmPerf.flush()` prints on
+     * demand, `__dsmPerf.disable()` stops everything.
+     *
+     * Only counters and durations are collected — never draft text or row
+     * content.
+     */
+    function createPerf() {
+      let on = false
+      try { on = localStorage.getItem('dsm-perf') === '1' } catch { /* private mode */ }
+
+      const stats = new Map()
+      const longFrames = []
+      const layout = new Map()
+      const traces = []
+      let windowTag = ''
+      let windowTimer = 0
+      let monitor = 0
+      let lastFrameAt = 0
+      let frameLabels = new Set()
+      let frameReads = 0
+
+      const zero = () => ({ calls: 0, total: 0, max: 0 })
+
+      function record(label, ms) {
+        const entry = stats.get(label) ?? zero()
+        entry.calls += 1
+        entry.total += ms
+        if (ms > entry.max) entry.max = ms
+        stats.set(label, entry)
+      }
+
+      function monitorStep(now) {
+        monitor = requestAnimationFrame(monitorStep)
+        const delta = lastFrameAt === 0 ? 0 : now - lastFrameAt
+        lastFrameAt = now
+        if (delta > 20) {
+          longFrames.push({ ms: Math.round(delta), labels: [...frameLabels].join('+'), reads: frameReads })
+          if (longFrames.length > 40) longFrames.shift()
+        }
+        frameLabels = new Set()
+        frameReads = 0
+      }
+
+      function startMonitor() {
+        if (monitor !== 0 || typeof requestAnimationFrame !== 'function') return
+        lastFrameAt = 0
+        monitor = requestAnimationFrame(monitorStep)
+      }
+
+      function stopMonitor() {
+        if (monitor !== 0) cancelAnimationFrame(monitor)
+        monitor = 0
+        lastFrameAt = 0
+      }
+
+      function report(tag) {
+        if (typeof console === 'undefined' || stats.size === 0) {
+          stats.clear()
+          longFrames.length = 0
+          layout.clear()
+          return
+        }
+        const rows = []
+        for (const [label, entry] of stats) {
+          rows.push({
+            label,
+            calls: entry.calls,
+            total: `${entry.total.toFixed(1)}ms`,
+            avg: `${(entry.total / entry.calls).toFixed(2)}ms`,
+            max: `${entry.max.toFixed(1)}ms`,
+          })
+        }
+        rows.sort((a, b) => Number.parseFloat(b.total) - Number.parseFloat(a.total))
+        const reads = {}
+        for (const [key, value] of layout) reads[key] = value
+        const frames = longFrames.slice(-12).map(frame => `${frame.ms}ms [${frame.labels || '-'}] reads:${frame.reads}`)
+        try {
+          console.log(`%c[dsm-perf] ${tag}`, 'color:#00a3a3;font-weight:600')
+          console.table(rows)
+          if (Object.keys(reads).length > 0) console.log('[dsm-perf] layout reads', reads)
+          if (frames.length > 0) console.log('[dsm-perf] long frames\n' + frames.join('\n'))
+          else console.log('[dsm-perf] no frame over 20ms')
+          if (traces.length > 0) {
+            const shown = traces.length > 120 ? traces.slice(-120) : traces
+            const base = shown[0].t
+            const lines = shown.map((entry, index) => {
+              const offset = String(entry.t - base).padStart(4, ' ')
+              const order = String(index).padStart(2, '0')
+              const detail = entry.detail === '' ? '' : ` ${entry.detail}`
+              return `${order} +${offset}ms ${entry.label}${detail}`
+            })
+            console.log('[dsm-perf] trace\n' + lines.join('\n'))
+          }
+        } catch { /* console gone */ }
+        stats.clear()
+        longFrames.length = 0
+        layout.clear()
+        traces.length = 0
+      }
+
+      const api = {
+        get on() { return on },
+        enable() {
+          if (on) return
+          on = true
+          if (typeof window !== 'undefined') window.__dsmPerf = api
+          try {
+            console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
+              'sampling on — one turn is captured from the send until the reply ends')
+          } catch { /* console gone */ }
+        },
+        disable() {
+          on = false
+          if (windowTimer !== 0) clearTimeout(windowTimer)
+          windowTimer = 0
+          stopMonitor()
+          stats.clear()
+          longFrames.length = 0
+          layout.clear()
+          traces.length = 0
+        },
+        shutdown() {
+          api.disable()
+          if (typeof window !== 'undefined') delete window.__dsmPerf
+        },
+        /** Chronological decision log (why an animation did or did not run). */
+        trace(label, detail) {
+          if (!on) return
+          const entry = { t: Math.round(performance.now()), label, detail: detail === undefined ? '' : String(detail) }
+          traces.push(entry)
+          if (traces.length > 600) traces.shift()
+        },
+        traces() { return traces.slice() },
+
+        /** Print what was collected so far. */
+        flush(tag = windowTag || 'manual') { report(tag) },
+        /** Open a turn-scoped window: it closes when the turn goes idle. */
+        openTurn(capMs = 900000) {
+          if (!on) return
+          windowTag = 'turn'
+          startMonitor()
+          if (windowTimer !== 0) clearTimeout(windowTimer)
+          windowTimer = window.setTimeout(() => { windowTimer = 0; report('turn') }, capMs)
+          try { console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600', 'one full turn is being sampled (until the reply ends)') } catch { /* console gone */ }
+        },
+        closeTurn() {
+          if (!on || windowTimer === 0) return
+          clearTimeout(windowTimer)
+          windowTimer = 0
+          report('turn')
+        },
+        /** Open (or restart) the reporting window. */
+        window(tag, ms) {
+          if (!on) return
+          windowTag = tag
+          startMonitor()
+          if (windowTimer !== 0) clearTimeout(windowTimer)
+          windowTimer = window.setTimeout(() => {
+            windowTimer = 0
+            report(tag)
+          }, ms)
+        },
+        /** Attribute a label to the current frame (long-frame context). */
+        frame(label) {
+          if (!on) return
+          frameLabels.add(label)
+        },
+        /** Count a forced layout read at a known hot site. */
+        read(label) {
+          if (!on) return
+          frameReads += 1
+          layout.set(label, (layout.get(label) ?? 0) + 1)
+        },
+        count(label, n = 1) {
+          if (!on) return
+          const entry = stats.get(label) ?? zero()
+          entry.calls += n
+          stats.set(label, entry)
+        },
+        /** Time one synchronous phase; returns the callback result. */
+        time(label, fn) {
+          if (!on) return fn()
+          const started = performance.now()
+          try { return fn() } finally { record(label, performance.now() - started) }
+        },
+        /** Start a manual timer; the returned function records it once. */
+        mark(label) {
+          if (!on) return () => {}
+          const started = performance.now()
+          let done = false
+          return () => {
+            if (done) return
+            done = true
+            record(label, performance.now() - started)
+          }
+        },
+      }
+
+      if (on) startMonitor()
+      if (typeof window !== 'undefined') window.__dsmPerf = api
+      return api
+    }
+
+    const PERF = createPerf()
+
+    // One line per materialization: the only reliable way to tell which build
+    // the page is actually running when a stale tab keeps 404ing the newer
+    // revision.
+    try {
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.4.0 module evaluated')
+      if (PERF.on) {
+        console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
+          'sampling is ON — one turn is captured from the send until the reply ends')
+      }
+    } catch { /* console gone */ }
+
+    /**
+     * Reveal duration, in milliseconds.
+     *
+     * The visible pace used to hide inside a decay constant scaled by a magic
+     * multiplier. It is calibrated here instead: for any pending amount the
+     * per-frame rate is derived so the box settles in about this long, which
+     * turns the pace into one number that can be set rather than guessed.
+     */
+    /**
+     * Paragraph height reveal.
+     *
+     * Measured out of the app as it actually behaves: the host appends text in
+     * chunks and drops its streaming marker between phases, so the reveal fell
+     * through to the FINAL_RATE drain (≈ two frames, invisible) while still
+     * writing a height on almost every frame — 937 write frames per turn and
+     * the layout each one forces. It bought nothing the reader can see, so it is
+     * off. Rows still play their height entrance; text simply arrives as the
+     * host paints it.
+     */
+    const PARAGRAPH_REVEAL = false
+
+    const REVEAL_MS = 660
+    const REVEAL_SNAP = 0.4
+
+    /** Per-frame exponential rate that lands within REVEAL_MS of the target. */
+    function revealRate(distance, dt) {
+      const span = Math.max(distance, REVEAL_SNAP)
+      const tau = Math.min(420, Math.max(90, REVEAL_MS / Math.log(span / REVEAL_SNAP)))
+      return Math.min(0.85, 1 - Math.exp(-Math.max(0, dt) / tau))
+    }
+
+    /** Duration scale from the settings, read without a layout flush. */
+    const motionScale = () => {
+      if (typeof document === 'undefined') return 1
+      const value = Number.parseFloat(document.documentElement.style.getPropertyValue('--dsm-scale'))
+      return Number.isFinite(value) ? Math.max(0, value) : 1
+    }
+
+    /** WAAPI refuses some animations on detached or display:none nodes. */
+    function safeAnimate(element, keyframes, options) {
+      if (!hasAnimate()) return null
+      try { return element.animate(keyframes, options) } catch { return null }
+    }
+
+    const hasAnimate = () => typeof Element !== 'undefined'
+      && typeof Element.prototype.animate === 'function'
+    const hasRaf = () => typeof requestAnimationFrame === 'function'
+    const hasResizeObserver = () => typeof ResizeObserver === 'function'
+    /**
+     * One writer at a time owns the conversation viewport. A timed hold cannot
+     * deadlock: the owner that forgot to release simply expires. The streaming
+     * pin and the bridge hold both consult it so they never fight the row
+     * reveal or the back-to-bottom glide for the same scrollTop.
+     */
+    const viewportHold = { until: 0 }
+    const holdViewport = ms => { viewportHold.until = Math.max(viewportHold.until, performance.now() + ms) }
+    const viewportHeld = () => performance.now() < viewportHold.until
+
+    const reducedMotionQuery = () => (typeof matchMedia === 'function'
+      ? matchMedia('(prefers-reduced-motion: reduce)')
+      : null)
+    const isReduced = query => query !== null && query.matches
+    const motionOff = () => typeof document !== 'undefined'
+      && document.documentElement.dataset.dsmMotion === 'off'
+    const chatOff = () => typeof document !== 'undefined'
+      && document.documentElement.dataset.dsmChat === 'off'
+    const overlaysOff = () => typeof document !== 'undefined'
+      && document.documentElement.dataset.dsmOverlays === 'off'
+
+    /**
+     * One owned height animation per element (todo panel, dock zone).
+     * A second call on the same element cancels the first; cleanup runs
+     * exactly once on finish OR cancel, so inline styles can never strand.
+     * @returns the WAAPI animation, or null when WAAPI is unavailable.
+     */
+    const panelHeightAnims = new WeakMap()
+    function cancelPanelHeight(element) {
+      const animation = panelHeightAnims.get(element)
+      if (animation === undefined) return
+      panelHeightAnims.delete(element)
+      try { animation.cancel() } catch { /* already settled */ }
+      clearPanelHeightStyles(element)
+    }
+    function clearPanelHeightStyles(element) {
+      element.style.removeProperty('height')
+      element.style.removeProperty('overflow')
+      element.style.removeProperty('contain')
+      element.style.removeProperty('will-change')
+    }
+    function animatePanelHeight(element, from, to, duration = 330) {
+      if (!hasAnimate()) return null
+      cancelPanelHeight(element)
+      element.style.overflow = 'hidden'
+      element.style.height = `${from}px`
+      element.style.contain = 'layout paint'
+      element.style.willChange = 'height'
+      const animation = safeAnimate(element,
+        [{ height: `${from}px` }, { height: `${to}px` }],
+        { duration, easing: EASE, fill: 'forwards' },
+      )
+      if (animation === null) {
+        clearPanelHeightStyles(element)
+        return null
+      }
+      panelHeightAnims.set(element, animation)
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        // A superseded animation settles asynchronously: cleaning up then
+        // would strip the inline height of the animation that replaced it.
+        const current = panelHeightAnims.get(element)
+        if (current !== undefined && current !== animation) return
+        panelHeightAnims.delete(element)
+        clearPanelHeightStyles(element)
+        try { animation.cancel() } catch { /* already settled */ }
+      }
+      animation.onfinish = finish
+      animation.oncancel = finish
+      return animation
+    }
+
+    /* ================================================================== *
+     * § 2 · Settings layer
+     * Pure store first (read → sanitize → apply), then the React page.
+     * ================================================================== */
+
+    // React may not be in the module table yet while this bundle is loaded
+    // early (`immediately`), so resolve it lazily and never fail the factory.
+    let React = null
+    function reactModule() {
+      if (React !== null) return React
+      try { React = require('react') } catch { React = null }
+      return React
+    }
+
+    /** Persisted presentation preferences for the settings page. */
+    const SETTINGS_KEY = 'dsh-better-ui-motion.settings.v1'
+    const SETTINGS_DEFAULTS = {
+      motion: 'on', scale: 1, chat: 'on', disclosures: 'on', overlays: 'on',
+      model: 'on', glass: 'on', blur: 8, alpha: 40, sheen: 'focus', lazyRows: 'off',
+    }
+
+    /**
+     * Pure validation/clamping for persisted settings. Anything unknown,
+     * mistyped or out of range falls back to the default for that field —
+     * a corrupted localStorage entry must degrade to defaults, never to
+     * NaN CSS custom properties.
+     */
+    function sanitizeSettings(input) {
+      const source = (typeof input === 'object' && input !== null) ? input : {}
+      const onOff = (key) => (source[key] === 'off' ? 'off' : 'on')
+      const lazy = source.lazyRows === 'on' ? 'on' : 'off'
+      const num = (key, min, max) => {
+        // Reject non-numbers outright: Number(null) and Number('') are 0, which
+        // would otherwise clamp to the minimum instead of falling back to the
+        // documented default.
+        const value = source[key]
+        if (typeof value !== 'number' || !Number.isFinite(value)) return SETTINGS_DEFAULTS[key]
+        return Math.min(max, Math.max(min, value))
+      }
+      return {
+        motion: onOff('motion'),
+        scale: num('scale', 0.5, 1.5),
+        chat: onOff('chat'),
+        disclosures: onOff('disclosures'),
+        overlays: onOff('overlays'),
+        model: onOff('model'),
+        glass: onOff('glass'),
+        blur: num('blur', 4, 24),
+        alpha: num('alpha', 20, 80),
+        sheen: ['focus', 'always', 'off'].includes(source.sheen) ? source.sheen : SETTINGS_DEFAULTS.sheen,
+        lazyRows: lazy,
+      }
+    }
+
+    function readSettings() {
+      try {
+        const raw = localStorage.getItem(SETTINGS_KEY)
+        if (raw === null) return sanitizeSettings(null)
+        return sanitizeSettings(JSON.parse(raw))
+      } catch {
+        return sanitizeSettings(null)
+      }
+    }
+
+    function writeSettings(value) {
+      try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(sanitizeSettings(value))) } catch { /* private mode */ }
+    }
+
+    function applySettings(value) {
+      if (typeof document === 'undefined') return
+      const clean = sanitizeSettings(value)
+      const root = document.documentElement
+      root.style.setProperty('--dsm-scale', String(clean.motion === 'off' ? 0 : clean.scale))
+      root.style.setProperty('--dsm-blur', `${clean.blur}px`)
+      root.style.setProperty('--dsm-glass-alpha', `${clean.alpha}%`)
+      root.style.setProperty('--dsm-glass-alpha-dark', `${Math.max(8, Math.round(clean.alpha * 0.8))}%`)
+      root.dataset.dsmMotion = clean.motion
+      root.dataset.dsmChat = clean.chat
+      root.dataset.dsmDisclosures = clean.disclosures
+      root.dataset.dsmOverlays = clean.overlays
+      root.dataset.dsmModel = clean.model
+      root.dataset.dsmGlass = clean.glass
+      root.dataset.dsmSheen = clean.sheen
+      root.dataset.dsmLazyRows = clean.lazyRows
+    }
+
+    const SETTINGS_ATTRS = ['dsmMotion', 'dsmChat', 'dsmDisclosures', 'dsmOverlays', 'dsmModel', 'dsmGlass', 'dsmSheen', 'dsmLazyRows']
+    const SETTINGS_VARS = ['--dsm-scale', '--dsm-blur', '--dsm-glass-alpha', '--dsm-glass-alpha-dark']
+
+    function installSettings() {
+      if (typeof document === 'undefined') return () => {}
+      applySettings(readSettings())
+      return () => {
+        const root = document.documentElement
+        for (const key of SETTINGS_ATTRS) delete root.dataset[key]
+        for (const key of SETTINGS_VARS) root.style.removeProperty(key)
+      }
+    }
+
+    /** One row of the settings page. */
+    function SettingRow({ label, hint, control }) {
+      return React.createElement('label', {
+        style: {
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+          gap: '16px', padding: '10px 0', borderTop: '0.5px solid var(--dsw-alias-border-l1)',
+        },
+      }, React.createElement('span', { style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 } },
+        React.createElement('span', { style: { fontSize: '13px', color: 'var(--dsw-alias-label-primary)' } }, label),
+        hint === undefined ? null : React.createElement('span', {
+          style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' },
+        }, hint),
+      ), control)
+    }
+
+    /** The settings.section contribution: coarse controls plus advanced detail. */
+    function SettingsSection() {
+      const [value, setValue] = React.useState(readSettings)
+      const [advanced, setAdvanced] = React.useState(false)
+      React.useEffect(() => {
+        // Apply immediately (the variables are cheap), persist on a trailing
+        // edge: dragging a slider fires a pointer event per pixel, and each
+        // write was a sync JSON.stringify + localStorage.setItem.
+        applySettings(value)
+        const timer = window.setTimeout(() => writeSettings(value), 150)
+        return () => window.clearTimeout(timer)
+      }, [value])
+      const set = (key, next) => setValue(current => ({ ...current, [key]: next }))
+      const toggle = key => React.createElement('input', {
+        type: 'checkbox', checked: value[key] === 'on', style: { accentColor: 'var(--dsw-alias-brand-primary)', width: '16px', height: '16px' },
+        onChange: event => set(key, event.target.checked ? 'on' : 'off'),
+      })
+      const slider = (key, min, max, step, unit) => React.createElement('span', {
+        style: { display: 'inline-flex', alignItems: 'center', gap: '8px' },
+      },
+        React.createElement('input', {
+          type: 'range', min, max, step, value: value[key],
+          style: { width: '130px', accentColor: 'var(--dsw-alias-brand-primary)' },
+          onChange: event => set(key, Number(event.target.value)),
+        }),
+        React.createElement('span', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', width: '42px', textAlign: 'right' } },
+          `${value[key]}${unit}`),
+      )
+      const segment = key => React.createElement('span', { style: { display: 'inline-flex', gap: '4px' } },
+        [['focus', '聚焦时'], ['always', '常亮'], ['off', '关闭']].map(([id, label]) =>
+          React.createElement('button', {
+            key: id, type: 'button',
+            onClick: () => set(key, id),
+            style: {
+              padding: '4px 10px', borderRadius: '999px', border: '0.5px solid var(--dsw-alias-border-l2)',
+              background: value[key] === id ? 'var(--dsw-alias-interactive-bg-hover-solid)' : 'transparent',
+              color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', cursor: 'pointer',
+            },
+          }, label),
+        ),
+      )
+      const advancedRow = (key, label, hint) => React.createElement(SettingRow, {
+        key, label, hint, control: toggle(key),
+      })
+      return React.createElement('div', {
+        style: { display: 'flex', flexDirection: 'column', gap: '4px', padding: '4px 0 24px', maxWidth: '640px' },
+      },
+      React.createElement('h2', {
+        style: { margin: '0 0 6px', fontSize: '16px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+      }, 'dsh-better-UI&Motion'),
+      React.createElement('p', {
+        style: { margin: '0 0 8px', fontSize: '12px', lineHeight: 1.6, color: 'var(--dsw-alias-label-secondary)' },
+      }, '给对话流、菜单与控件加上非线性缓动，并把输入框变成可透视的液态玻璃卡片；模型切换器带标签切换与错峰菜单，推理等级保持原生样式。这里的设置只影响本插件，即时生效并记住。'),
+      React.createElement(SettingRow, { label: '动效总开关', hint: '关闭后全部动画停止，只保留静态玻璃外观', control: toggle('motion') }),
+      React.createElement(SettingRow, { label: '动效强度', hint: '整体缩放所有时长', control: slider('scale', 0.5, 1.5, 0.1, '×') }),
+      React.createElement(SettingRow, {
+        label: '高级控制', hint: '分别调整各区域的动效与玻璃参数',
+        control: React.createElement('input', {
+          type: 'checkbox', checked: advanced, style: { accentColor: 'var(--dsw-alias-brand-primary)', width: '16px', height: '16px' },
+          onChange: event => setAdvanced(event.target.checked),
+        }),
+      }),
+      advanced ? React.createElement('div', { style: { marginTop: '4px' } },
+        advancedRow('chat', '对话区动效', '流式换行沉降、新行滚动揭示、发送文字上移动画'),
+        advancedRow('disclosures', '折叠高度动画', '过程分组、工具行、思考行、上下文注入与整轮折叠'),
+        advancedRow('overlays', '菜单、对话框与提示动画', '出现与消失的淡入淡出'),
+        advancedRow('model', '模型切换器动画', '标签切换与下拉错峰入场'),
+        advancedRow('glass', '输入框玻璃外观', '关闭后恢复不透明输入框'),
+        advancedRow('lazyRows', '对话行懒渲染（实验）', '滚出视口的行只保留占位尺寸，滚回来再渲染'),
+        React.createElement(SettingRow, { key: 'blur', label: '玻璃模糊', hint: '数值越低，下面的内容越清楚', control: slider('blur', 4, 24, 1, 'px') }),
+        React.createElement(SettingRow, { key: 'alpha', label: '玻璃透明度', hint: '数值越低，输入框越透', control: slider('alpha', 20, 80, 2, '%') }),
+        React.createElement(SettingRow, { key: 'sheen', label: '光边流动', hint: '默认只在输入框获得焦点时流动', control: segment('sheen') }),
+      ) : null,
+      React.createElement('div', { style: { display: 'flex', justifyContent: 'flex-end', paddingTop: '12px' } },
+        React.createElement('button', {
+          type: 'button',
+          onClick: () => setValue({ ...SETTINGS_DEFAULTS }),
+          style: {
+            padding: '5px 12px', borderRadius: '8px', border: '0.5px solid var(--dsw-alias-border-l2)',
+            background: 'transparent', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', cursor: 'pointer',
+          },
+        }, '恢复默认'),
+      ))
+    }
+
+    /** Register the settings page once React is resolvable; never throw. */
+    function registerSettingsPage(ctx, stopped = () => false, setFrame = () => {}) {
+      let attempts = 0
+      let unregister = null
+      const tryRegister = () => {
+        if (stopped()) return
+        if (ctx.slots === undefined || ctx.slots === null || reactModule() === null) {
+          if (attempts++ < 300) setFrame(requestAnimationFrame(tryRegister))
+          return
+        }
+        try {
+          const result = ctx.slots.inject('settings.section', () => ctx.slots.register({
+            name: 'settings.section',
+            id: 'dsh-better-ui-motion',
+            order: 90,
+            label: 'dsh-better-UI&Motion',
+          }, SettingsSection))
+          unregister = typeof result === 'function' ? result : null
+        } catch {
+          // No settings host: the motion layer stays active without the page.
+        }
+      }
+      tryRegister()
+      return () => { if (unregister !== null) unregister() }
+    }
+
+    /* ================================================================== *
+     * § 3 · Disclosure controller
+     * Process groups, tool/reasoning cards, context rows, whole-Turn folds
+     * and the native <details> retry row.
+     * ================================================================== */
+
+    /**
+     * Animate disclosure heights so every open and close — not only the first
+     * mount — pushes or pulls the content below it on the same curve.
+     * @returns disposer removing listeners, frames and inline animation styles.
+     */
+    function installDisclosureMotion() {
+      if (
+        typeof document === 'undefined'
+        || typeof requestAnimationFrame !== 'function'
+        || typeof Element === 'undefined'
+        || typeof Element.prototype.animate !== 'function'
+      ) {
+        return () => {}
+      }
+      const reduce = reducedMotionQuery()
+      const animations = new WeakMap()
+      /** details row → its running height animation, so a second click supersedes it. */
+      const detailsAnimations = new WeakMap()
+      /** Rows with a live details animation, so dispose can retire them. */
+      const detailsTouched = new Set()
+      /** details row → the logical open state the animation is heading to. */
+      const detailsTarget = new WeakMap()
+      // Only elements with a LIVE animation are retained (removed on
+      // finish/cancel). The former touched/rowsTouched strong Sets pinned
+      // every animated row for the page lifetime — an unbounded leak on
+      // long transcripts.
+      const inflight = new Set()
+      const pending = new Map()
+      let frame = 0
+
+      const reduced = () => reduce !== null && reduce.matches
+
+      function cancel(element) {
+        const animation = animations.get(element)
+        if (animation === undefined) return false
+        animations.delete(element)
+        try { animation.cancel() } catch { /* already settled */ }
+        return true
+      }
+
+      /** Padding/border an inline content-box height must add back. */
+      function boxExtras(element) {
+        const style = getComputedStyle(element)
+        if (style.boxSizing === 'border-box') return 0
+        return (Number.parseFloat(style.paddingTop) || 0)
+          + (Number.parseFloat(style.paddingBottom) || 0)
+          + (Number.parseFloat(style.borderTopWidth) || 0)
+          + (Number.parseFloat(style.borderBottomWidth) || 0)
+      }
+
+      function clearInline(element) {
+        element.style.removeProperty('height')
+        element.style.removeProperty('overflow')
+      }
+
+      function clearRowInline(element) {
+        element.style.removeProperty('height')
+        element.style.removeProperty('overflow')
+        element.style.removeProperty('margin-top')
+        element.style.removeProperty('opacity')
+      }
+
+      /** Register a live animation; cleanup runs once, on finish or cancel. */
+      function track(element, animation, cleanup, done) {
+        if (animation === null) {
+          // The engine refused the animation: undo the start styles and do not
+          // register anything, so callers cannot leak a phantom animation.
+          cleanup()
+          return null
+        }
+        animations.set(element, animation)
+        inflight.add(element)
+        let settled = false
+        const settle = (runDone) => {
+          if (settled) return
+          settled = true
+          // `cancel()` drops the map entry before cancelling, and the cancel
+          // event is dispatched asynchronously: by the time this runs a newer
+          // animation may already own the node and have written its own inline
+          // styles. Only clean up when nobody newer holds it — otherwise the
+          // old animation would strip the new one's clip/height mid-flight.
+          const current = animations.get(element)
+          if (current !== undefined && current !== animation) return
+          animations.delete(element)
+          inflight.delete(element)
+          cleanup()
+          try { animation.cancel() } catch { /* already settled */ }
+          if (runDone && typeof done === 'function') done()
+        }
+        animation.onfinish = () => settle(true)
+        // Cancelled (superseded/disposed): styles must not strand, but the
+        // completion callback must not run — a newer animation owns the node.
+        animation.oncancel = () => settle(false)
+        return animation
+      }
+
+      function animateHeight(element, from, to, duration, done, extrasOverride) {
+        cancel(element)
+        const extras = extrasOverride ?? boxExtras(element)
+        const start = Math.max(0, from - extras)
+        const end = Math.max(0, to - extras)
+        element.style.overflow = 'hidden'
+        element.style.height = `${start}px`
+        return track(element, safeAnimate(element,
+          [{ height: `${start}px` }, { height: `${end}px` }],
+          { duration, easing: EASE, fill: 'forwards' },
+        ), () => clearInline(element), done)
+      }
+
+      /** Ease one flow row's own height and gap so the rows below travel with it. */
+      function animateRow(element, from, to, fromMargin, toMargin, duration, fromOpacity, toOpacity, done, extrasOverride) {
+        cancel(element)
+        const extras = extrasOverride ?? boxExtras(element)
+        const start = Math.max(0, from - extras)
+        const end = Math.max(0, to - extras)
+        element.style.overflow = 'hidden'
+        element.style.height = `${start}px`
+        element.style.marginTop = `${fromMargin}px`
+        element.style.opacity = `${fromOpacity}`
+        return track(element, safeAnimate(element, [
+          { height: `${start}px`, marginTop: `${fromMargin}px`, opacity: fromOpacity },
+          { height: `${end}px`, marginTop: `${toMargin}px`, opacity: toOpacity },
+        ], { duration, easing: EASE, fill: 'forwards' }), () => clearRowInline(element), done)
+      }
+
+      /** Ease a gap change on a row that stays visible around a fold. */
+      function animateMargin(element, from, to, duration) {
+        cancel(element)
+        element.style.marginTop = `${from}px`
+        return track(element, safeAnimate(element,
+          [{ marginTop: `${from}px` }, { marginTop: `${to}px` }],
+          { duration, easing: EASE, fill: 'forwards' },
+        ), () => element.style.removeProperty('margin-top'))
+      }
+
+      /** Content height of an open group body, honouring its max-height cap. */
+      function openHeight(body) {
+        clearInline(body)
+        const style = getComputedStyle(body)
+        const parsed = Number.parseFloat(style.maxHeight)
+        const cap = style.maxHeight === 'none' || !Number.isFinite(parsed)
+          ? Number.POSITIVE_INFINITY
+          : parsed
+        return Math.min(body.scrollHeight, cap)
+      }
+
+      function applyGroup(item, scale) {
+        const { body, group } = item
+        if (!body.isConnected || !group.isConnected) return
+        const header = group.querySelector('button[aria-expanded]')
+        const openNow = header !== null && header.getAttribute('aria-expanded') === 'true'
+        const wasRunning = animations.has(body)
+        if (openNow === item.openBefore) return
+        // Read the live height before cancelling: a running animation holds it.
+        const hiddenNow = body.hasAttribute('hidden')
+        const visible = hiddenNow ? (wasRunning ? item.before : 0) : body.getBoundingClientRect().height
+        cancel(body)
+        if (wasRunning) clearInline(body)
+        if (openNow) {
+          const from = wasRunning ? visible : 0
+          if (body.hasAttribute('hidden')) body.removeAttribute('hidden')
+          const scrollTop = body.scrollTop
+          const target = openHeight(body)
+          if (target <= 0.5) return
+          body.scrollTop = scrollTop
+          animateHeight(body, from, target, OPEN_MS * scale, () => { body.scrollTop = scrollTop })
+          return
+        }
+        const from = wasRunning ? visible : (item.hidden ? 0 : item.before)
+        if (from <= 0.5) {
+          if (!body.hasAttribute('hidden')) body.setAttribute('hidden', 'until-found')
+          return
+        }
+        body.removeAttribute('hidden')
+        animateHeight(body, from, 0, CLOSE_MS * scale, () => {
+          const now = group.querySelector('button[aria-expanded]')
+          if (now === null || now.getAttribute('aria-expanded') !== 'true') {
+            body.setAttribute('hidden', 'until-found')
+          }
+        })
+      }
+
+      function applyCard(item, scale) {
+        const element = item.element
+        if (!element.isConnected) return
+        // Box extras are read before the first write so the animation does not
+        // force a style recalc right after clearing the inline height.
+        const extras = boxExtras(element)
+        // Clear a running height first; otherwise its value is what we measure.
+        cancel(element)
+        clearInline(element)
+        const after = element.getBoundingClientRect().height
+        if (Math.abs(after - item.before) < 1.5) return
+        animateHeight(element, item.before, after, OPEN_MS * scale, undefined, extras)
+      }
+
+      /**
+       * The whole-Turn control folds a run of sibling rows rather than one
+       * body, so every row whose `hidden` state changed is eased on its own
+       * height and gap; the rows below travel with the combined change.
+       */
+      function applyTurn(item, scale) {
+        const folds = []
+        const gaps = []
+        // Read phase only: measure everything (including box extras) before
+        // any write, so the write loop below never forces a style recalc
+        // per row. Opening rows are the one exception — a running animation
+        // must be cancelled before their natural size can be measured.
+        for (const [element, before] of item.rows) {
+          if (!element.isConnected) continue
+          const hiddenNow = element.hasAttribute('hidden')
+          if (hiddenNow !== before.hidden) {
+            if (hiddenNow) {
+              folds.push({ element, before, hiddenNow, extras: before.extras ?? boxExtras(element) })
+              continue
+            }
+            cancel(element)
+            clearRowInline(element)
+            const height = element.getBoundingClientRect().height
+            if (height <= 0.5) continue
+            const style = getComputedStyle(element)
+            const margin = Number.parseFloat(style.marginTop) || 0
+            const extras = style.boxSizing === 'border-box' ? 0
+              : (Number.parseFloat(style.paddingTop) || 0)
+                + (Number.parseFloat(style.paddingBottom) || 0)
+                + (Number.parseFloat(style.borderTopWidth) || 0)
+                + (Number.parseFloat(style.borderBottomWidth) || 0)
+            folds.push({ element, before, hiddenNow, height, margin, extras })
+            continue
+          }
+          if (hiddenNow) continue
+          // Neighbouring visible rows also re-space around the folded block.
+          const margin = Number.parseFloat(getComputedStyle(element).marginTop) || 0
+          if (Math.abs(margin - before.margin) > 0.5) {
+            gaps.push({ element, from: before.margin, to: margin })
+          }
+        }
+        // Write phase.
+        for (const gap of gaps) animateMargin(gap.element, gap.from, gap.to, OPEN_MS * scale)
+        for (const change of folds) {
+          const { element, before, hiddenNow } = change
+          if (hiddenNow) {
+            cancel(element)
+            clearRowInline(element)
+            element.removeAttribute('hidden')
+            animateRow(element, before.height, 0, before.margin, 0, CLOSE_MS * scale, 1, 0.3, () => {
+              // Re-check the host state before hiding: if the Turn was reopened
+              // while this row was shrinking, hiding it here would disagree
+              // with the app and leave the row invisible.
+              const header = item.flow.querySelector('[data-chat-flow-kind="turn-process"] button[aria-expanded]')
+              if (header !== null && header.getAttribute('aria-expanded') === 'true') return
+              element.setAttribute('hidden', 'until-found')
+            }, change.extras)
+          } else {
+            animateRow(element, 0, change.height, 0, change.margin, OPEN_MS * scale, 0.2, 1, undefined, change.extras)
+          }
+        }
+      }
+
+      function flush() {
+        frame = 0
+        const items = [...pending.values()]
+        pending.clear()
+        if (reduced()) return
+        // `--dsm-scale` is the documented kill switch for the whole layer.
+        const root = document.documentElement
+        const parsed = Number.parseFloat(getComputedStyle(root).getPropertyValue('--dsm-scale'))
+        const scale = Number.isFinite(parsed) ? Math.max(0, parsed) : 1
+        if (scale === 0) return
+        for (const item of items) {
+          if (item.kind === 'group') applyGroup(item, scale)
+          else if (item.kind === 'turn') applyTurn(item, scale)
+          else applyCard(item, scale)
+        }
+      }
+
+      function queue(element, item) {
+        pending.set(element, item)
+        if (frame === 0) frame = requestAnimationFrame(flush)
+      }
+
+      /**
+       * Model-retry rows are a native `<details>`: no `hidden` attribute and no
+       * `aria-expanded`, so the generic disclosure path never matched them and
+       * the host toggled them instantly. Cancel the native activation, drive
+       * `open` ourselves, and ease the measured height.
+       */
+      function animateDetails(details, scale) {
+        // The logical target, not the DOM state: while a close animates the
+        // element is still open, so reading details.open would make the next
+        // click close it again instead of reopening.
+        const wanted = detailsTarget.has(details) ? detailsTarget.get(details) : details.open
+        const opening = !wanted
+        const from = details.getBoundingClientRect().height
+        // Measure the destination in the same read pass by flipping the state;
+        // restoring it before any write keeps the animation start exact.
+        details.open = opening
+        const to = details.getBoundingClientRect().height
+        details.open = opening || wanted
+        detailsTarget.set(details, opening)
+        // Supersede any animation still running on this row.
+        const previous = detailsAnimations.get(details)
+        if (previous !== undefined) {
+          try { previous.animation.cancel() } catch { /* already settled */ }
+          detailsAnimations.delete(details)
+        }
+        if (Math.abs(to - from) < 1) {
+          // Nothing to animate, but the native toggle was already cancelled:
+          // apply the requested state instead of swallowing the click.
+          details.open = opening
+          details.removeAttribute('data-dsm-animating')
+          detailsAnimations.delete(details)
+          return
+        }
+        details.setAttribute('data-dsm-animating', '')
+        // Always animate current → destination: opening grows from the
+        // collapsed height, closing shrinks from the open one.
+        const animation = safeAnimate(details,
+          [{ height: `${from}px` }, { height: `${to}px` }],
+          { duration: (opening ? OPEN_MS : CLOSE_MS) * scale, easing: EASE, fill: 'forwards' },
+        )
+        if (animation === null) {
+          details.open = opening
+          details.removeAttribute('data-dsm-animating')
+          return
+        }
+        const entry = { animation, opening }
+        detailsAnimations.set(details, entry)
+        detailsTouched.add(details)
+        let settled = false
+        const finish = () => {
+          if (settled) return
+          settled = true
+          if (detailsAnimations.get(details) !== entry) return
+          detailsAnimations.delete(details)
+          detailsTouched.delete(details)
+          details.open = opening
+          details.removeAttribute('data-dsm-animating')
+          try { animation.cancel() } catch { /* already settled */ }
+        }
+        animation.onfinish = finish
+        animation.oncancel = finish
+      }
+
+      function detailsToggle(target) {
+        const summary = target.closest('summary')
+        if (summary === null) return null
+        const details = summary.parentElement
+        if (details === null || details.tagName !== 'DETAILS') return null
+        // Only the retry row is ours to animate; other native disclosures in
+        // the transcript keep the host's behaviour.
+        return details.closest('[data-chat-flow-kind="model-retry"]') !== null ? details : null
+      }
+
+      function onClick(event) {
+        const target = event.target
+        if (!(target instanceof Element)) return
+        if (document.documentElement.dataset.dsmDisclosures === 'off') return
+        // Nothing below can animate on its own, so skip every measurement.
+        if (reduced()) return
+        const scaleNow = Number.parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue('--dsm-scale'),
+        )
+        if (Number.isFinite(scaleNow) && scaleNow === 0) return
+
+        const details = detailsToggle(target)
+        if (details !== null) {
+          // The app's own fold batch owns the row: leave it alone.
+          if (details.closest('[data-chat-motion]') !== null) return
+          if (reduced() || !hasAnimate()) return
+          const scale = Number.parseFloat(
+            getComputedStyle(document.documentElement).getPropertyValue('--dsm-scale'),
+          )
+          if (!Number.isFinite(scale) || scale === 0) return
+          // Cancel the native toggle, then animate our own.
+          event.preventDefault()
+          animateDetails(details, Math.max(0, scale))
+          return
+        }
+
+        // A host-owned fold batch already animates these rows.
+        if (target.closest('[data-chat-motion]') !== null) return
+
+        // Whole-Turn headers fold a run of sibling rows.
+        const turnRow = target.closest('[data-chat-flow-kind="turn-process"]')
+        if (turnRow !== null) {
+          const flow = turnRow.parentElement
+          if (flow === null) return
+          const rows = new Map()
+          for (const child of flow.children) {
+            if (!(child instanceof HTMLElement)) continue
+            const style = getComputedStyle(child)
+            rows.set(child, {
+              hidden: child.hasAttribute('hidden'),
+              height: child.getBoundingClientRect().height,
+              margin: Number.parseFloat(style.marginTop) || 0,
+              // Measured in this same read pass; animateRow must not read
+              // computed style again inside its write loop.
+              extras: style.boxSizing === 'border-box' ? 0
+                : (Number.parseFloat(style.paddingTop) || 0)
+                  + (Number.parseFloat(style.paddingBottom) || 0)
+                  + (Number.parseFloat(style.borderTopWidth) || 0)
+                  + (Number.parseFloat(style.borderBottomWidth) || 0),
+            })
+          }
+          queue(flow, { kind: 'turn', flow, rows })
+          return
+        }
+
+        // Tool rows and assistant reasoning own one card-like container.
+        const card = target.closest('[data-chat-call-id], [data-variant="think"]')
+        if (card !== null) {
+          queue(card, { kind: 'card', element: card, before: card.getBoundingClientRect().height })
+          return
+        }
+
+        // A context-injection row is a disclosure without a card wrapper; its
+        // body mounts inside the node seat, which is what can grow smoothly.
+        const contextRow = target.closest('[data-chat-flow-kind="context"]')
+        if (contextRow !== null) {
+          const seat = contextRow.querySelector(':scope > [data-slot="conversation.chat.node"]') ?? contextRow
+          queue(seat, { kind: 'card', element: seat, before: seat.getBoundingClientRect().height })
+          return
+        }
+
+        // Process-group headers open one measured body.
+        const group = target.closest('[data-step-process]')
+        if (group === null) return
+        const body = group.querySelector('[data-step-process-body]')
+        if (body === null) return
+        const hidden = body.hasAttribute('hidden')
+        const header = group.querySelector('button[aria-expanded]')
+        queue(body, {
+          kind: 'group', body, group, hidden,
+          openBefore: header !== null && header.getAttribute('aria-expanded') === 'true',
+          before: hidden ? 0 : body.getBoundingClientRect().height,
+        })
+      }
+
+      function dispose() {
+        document.removeEventListener('click', onClick, true)
+        if (frame !== 0) {
+          cancelAnimationFrame(frame)
+          frame = 0
+        }
+        pending.clear()
+        // Only live animations are in `inflight`; cancelling one fires its
+        // oncancel, which settles styles. Iterate a copy: settle mutates it.
+        // details rows animate outside the inflight set; retire them too.
+        for (const element of detailsTouched) {
+          const entry = detailsAnimations.get(element)
+          if (entry !== undefined) {
+            try { entry.animation.cancel() } catch { /* already settled */ }
+            detailsAnimations.delete(element)
+            element.open = entry.opening
+            element.removeAttribute('data-dsm-animating')
+          }
+        }
+        detailsTouched.clear()
+        for (const element of [...inflight]) {
+          const animation = animations.get(element)
+          if (animation !== undefined) {
+            try { animation.cancel() } catch { /* already settled */ }
+          }
+          clearInline(element)
+          clearRowInline(element)
+        }
+        // WeakMap has no clear(); per-element deletes above (via oncancel
+        // settle) are the whole cleanup. Remaining entries die with their nodes.
+        inflight.clear()
+      }
+
+      document.addEventListener('click', onClick, true)
+      return dispose
+    }
+
+    /* ================================================================== *
+     * § 4 · Model switcher
+     * ================================================================== */
+
+    /**
+     * Mark the composer model trigger and the dropdown it portals, then ease the
+     * label swap. The owning package exposes them only through an internal
+     * style variable, so the plugin marks the two nodes it needs.
+     * @returns disposer removing listeners, frames and observers.
+     */
+    function installModelLabelMotion() {
+      if (typeof document === 'undefined' || typeof MutationObserver !== 'function') {
+        return () => {}
+      }
+      const reduce = reducedMotionQuery()
+      const SLOT_TRIGGER = '[data-slot="conversation.input.model"] button[aria-haspopup="menu"]'
+      const CARD_TRIGGER = '[data-composer-card] button[aria-haspopup="menu"]'
+      let trigger = null
+      let markedMenu = null
+      let labelObserver = null
+      let stateObserver = null
+      let lastText = null
+      let frame = 0
+      let menuFrame = 0
+      let attempts = 0
+      let effortTrack = null
+      // Menu entrance + row stagger are JS-owned (see markMenu).
+      const menuMotion = createMotionEngine()
+      let enteredMenu = null
+
+      function markMenu() {
+        if (trigger === null || !trigger.isConnected) return
+        // A collapsed trigger means the next open is a new entrance.
+        if (trigger.getAttribute('aria-expanded') !== 'true') enteredMenu = null
+        const id = trigger.getAttribute('aria-controls')
+        let menu = id === null ? null : document.getElementById(id)
+        if (menu === null) {
+          // Fallback for a surface that does not expose the reference yet.
+          // The anchor style may sit on a wrapper that also contains the
+          // trigger; marking that wrapper would scale the chip itself, so
+          // a candidate containing the trigger is rejected.
+          const candidates = document.querySelectorAll(
+            'div[style*="--dsh-model-anchor"], section[style*="--dsh-model-anchor"], ul[style*="--dsh-model-anchor"]',
+          )
+          menu = null
+          for (const candidate of candidates) {
+            if (candidate.contains(trigger)) continue
+            menu = candidate
+            break
+          }
+        }
+        if (menu === null) return
+        if (markedMenu !== null && markedMenu !== menu) markedMenu.removeAttribute('data-dsm-model-menu')
+        menu.setAttribute('data-dsm-model-menu', '')
+        markedMenu = menu
+        enterMenu(menu)
+        setupEffort(menu)
+      }
+
+      /**
+       * Enter the dropdown once per open: the panel lifts from its anchor and
+       * the rows follow with a small stagger. Both are engine-owned WAAPI, so
+       * re-rendering the menu while it is open cannot replay them, and closing
+       * the menu leaves nothing behind (no fill, no delay list to stale).
+       */
+      function enterMenu(menu) {
+        // Drop a reference to a menu React has already replaced.
+        if (enteredMenu !== null && !enteredMenu.isConnected) enteredMenu = null
+        if (menu === enteredMenu) return
+        enteredMenu = menu
+        if (motionOff() || chatOff() || isReduced(reduce)) return
+        const scale = motionScale()
+        menu.style.transformOrigin = 'bottom right'
+        menuMotion.enter(menu, { translate: '0 10px', scale: 0.98 }, {
+          duration: 230 * scale,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          fill: 'none',
+        }, () => { menu.style.removeProperty('transform-origin') })
+        const rows = menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')
+        let index = 0
+        for (const row of rows) {
+          menuMotion.enter(row, { translate: '0 5px' }, {
+            duration: 230 * scale,
+            delay: Math.min(index, 6) * 18 * scale,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            fill: 'none',
+          })
+          index += 1
+        }
+        const checked = menu.querySelector('[role="menuitemradio"][aria-checked="true"] > span:last-child svg')
+        if (checked !== null) {
+          menuMotion.play(checked, [
+            { opacity: 0, scale: 0.35 },
+            { opacity: 1, scale: 1.14, offset: 0.6 },
+            { opacity: 1, scale: 1 },
+          ], { duration: 340 * scale, easing: 'cubic-bezier(0.34, 1.32, 0.64, 1)', fill: 'none' })
+        }
+      }
+
+      /**
+       * The effort pane keeps the host presentation; only the marker that the
+       * overlay ghosts read ("a menu that stays open after a pick") is kept.
+       * Positioning an invisible thumb and observing aria-checked would be
+       * pure cost now that no custom slider is painted.
+       */
+      function setupEffort(menu) {
+        const row = [...menu.querySelectorAll('[role="menuitemradio"]')]
+          .find(candidate => candidate.querySelector('[data-model-id], [data-provider-id]') === null
+            && candidate.parentElement !== null && candidate.parentElement.id === '')
+        const track = row === undefined ? null : row.parentElement
+        if (track === effortTrack) return
+        if (effortTrack !== null && effortTrack.isConnected) {
+          effortTrack.removeAttribute('data-dsm-effort-track')
+          effortTrack.querySelector('[data-dsm-effort-thumb]')?.remove()
+        }
+        effortTrack = track
+        if (track === null) return
+        track.setAttribute('data-dsm-effort-track', '')
+        // A thumb left behind by an older generation is not needed any more.
+        track.querySelector('[data-dsm-effort-thumb]')?.remove()
+      }
+
+      function scheduleMenuMark() {
+        if (menuFrame !== 0) return
+        menuFrame = requestAnimationFrame(() => {
+          menuFrame = 0
+          markMenu()
+        })
+      }
+
+      function animateSwap() {
+        if (trigger === null || !trigger.isConnected || !hasAnimate()) return
+        const text = trigger.textContent ?? ''
+        if (text === lastText) return
+        lastText = text
+        if (document.documentElement.dataset.dsmModel === 'off') return
+        if (reduce !== null && reduce.matches) return
+        const parts = [...trigger.querySelectorAll(':scope > span')]
+        for (const [index, part] of parts.entries()) {
+          safeAnimate(part, [
+            { opacity: 0.12, translate: '0 -5px', filter: 'blur(2.5px)' },
+            { opacity: 1, translate: '0 0', filter: 'blur(0px)' },
+          ], {
+            duration: 260,
+            delay: index * 25,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            fill: 'none',
+          })
+        }
+        safeAnimate(trigger, [{ scale: 0.985 }, { scale: 1 }], {
+          duration: 220,
+          easing: 'cubic-bezier(0.34, 1.32, 0.64, 1)',
+        })
+      }
+
+      function sync() {
+        const next = document.querySelector(SLOT_TRIGGER) ?? document.querySelector(CARD_TRIGGER)
+        if (next === trigger) {
+          if (next !== null) markMenu()
+          return
+        }
+        if (labelObserver !== null) labelObserver.disconnect()
+        if (stateObserver !== null) stateObserver.disconnect()
+        labelObserver = null
+        stateObserver = null
+        if (trigger !== null) trigger.removeAttribute('data-dsm-model-trigger')
+        trigger = next
+        lastText = next === null ? null : next.textContent ?? ''
+        if (next === null) return
+        next.setAttribute('data-dsm-model-trigger', '')
+        labelObserver = new MutationObserver(animateSwap)
+        labelObserver.observe(next, { childList: true, subtree: true, characterData: true })
+        stateObserver = new MutationObserver(() => {
+          markMenu()
+          scheduleMenuMark()
+        })
+        stateObserver.observe(next, { attributes: true, attributeFilter: ['aria-expanded'] })
+        markMenu()
+      }
+
+      function retry() {
+        frame = 0
+        sync()
+        if (trigger === null && attempts++ < 120) frame = requestAnimationFrame(retry)
+      }
+
+      const onClick = () => {
+        // Full lookups only when the trigger is gone; the label and expansion
+        // observers already cover everything else. This keeps a global query
+        // off the click path.
+        if (trigger === null || !trigger.isConnected) sync()
+        else scheduleMenuMark()
+      }
+
+      document.addEventListener('click', onClick, true)
+      frame = requestAnimationFrame(retry)
+      sync()
+      return () => {
+        document.removeEventListener('click', onClick, true)
+        if (frame !== 0) cancelAnimationFrame(frame)
+        if (menuFrame !== 0) cancelAnimationFrame(menuFrame)
+        if (labelObserver !== null) labelObserver.disconnect()
+        if (stateObserver !== null) stateObserver.disconnect()
+        if (effortTrack !== null && effortTrack.isConnected) {
+          effortTrack.removeAttribute('data-dsm-effort-track')
+          effortTrack.querySelector('[data-dsm-effort-thumb]')?.remove()
+        }
+        menuMotion.dispose()
+        enteredMenu = null
+        if (markedMenu !== null) markedMenu.removeAttribute('data-dsm-model-menu')
+        if (trigger !== null) trigger.removeAttribute('data-dsm-model-trigger')
+        labelObserver = null
+        stateObserver = null
+        effortTrack = null
+        markedMenu = null
+        trigger = null
+      }
+    }
+
+    /* ================================================================== *
+     * § 5 · Composer
+     * Glass seat, conversation-header glass, approval morph.
+     * ================================================================== */
+
+    /**
+     * The composer seat paints an opaque fade over the transcript, which would
+     * leave the glass card blurring a flat colour. Find the painted ancestor and
+     * soften it, without depending on its hashed class name.
+     * @returns disposer removing the marker, listener and frame.
+     */
+    function installComposerSeat() {
+      if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
+        return () => {}
+      }
+      let marked = null
+      let frame = 0
+      let attempts = 0
+      let gaveUp = false
+
+      function mark() {
+        frame = 0
+        if (gaveUp) return
+        // The host already marks the seat [data-composer-seat] and CSS covers
+        // it directly; the JS walk is only a fallback for builds without that
+        // attribute. Skipping the walk when the host mark exists keeps a
+        // never-matching ancestor from costing 8 computed-style reads on
+        // every click for the page lifetime.
+        if (marked === null && document.querySelector('[data-composer-seat]') !== null) return
+        const card = document.querySelector('[data-composer-card]')
+        if (card === null) {
+          if (attempts++ < 150) frame = requestAnimationFrame(mark)
+          return
+        }
+        let node = card.parentElement
+        for (let depth = 0; node !== null && depth < 8; depth += 1, node = node.parentElement) {
+          const style = getComputedStyle(node)
+          if (style.position === 'sticky' && style.bottom === '0px') {
+            if (marked !== node) {
+              if (marked !== null) marked.removeAttribute('data-dsm-composer-seat')
+              node.setAttribute('data-dsm-composer-seat', '')
+              marked = node
+            }
+            return
+          }
+        }
+        // No painted seat in this build: stop paying for the walk on every
+        // click. The host marker (when present) is covered by CSS anyway.
+        gaveUp = true
+      }
+
+      const onClick = () => {
+        if (marked === null || !marked.isConnected) mark()
+      }
+
+      document.addEventListener('click', onClick, true)
+      attempts = 1
+      frame = requestAnimationFrame(mark)
+      return () => {
+        document.removeEventListener('click', onClick, true)
+        if (frame !== 0) cancelAnimationFrame(frame)
+        if (marked !== null) marked.removeAttribute('data-dsm-composer-seat')
+        marked = null
+      }
+    }
+
+    /**
+     * Composer ↔ approval morph.
+     *
+     * A pending approval takes over `conversation.composer`: the input card is
+     * replaced by a `[data-approval-key]` card inside the same sticky seat. The
+     * seat is bottom-anchored and sticky, so growing it lifts its top edge over
+     * the transcript without moving a single row — and because the viewport is
+     * never scrolled here, returning to the composer restores exactly the old
+     * content height, so nothing is clamped in either direction.
+     *
+     * One height animation on the seat (the element both states share) plus a
+     * short fade on the incoming content: no clones, no second timeline.
+     * @returns disposer removing the observers, frames and inline styles.
+     */
+    function installApprovalMorph() {
+      if (
+        typeof document === 'undefined'
+        || !hasRaf()
+        || !hasResizeObserver()
+        || !hasAnimate()
+        || typeof MutationObserver !== 'function'
+      ) {
+        return () => {}
+      }
+      const reduce = reducedMotionQuery()
+      let seat = null
+      let observer = null
+      let sizeObserver = null
+      let frame = 0
+      let settle = 0
+      let attempts = 0
+      let animating = null
+      let lastHeight = 0
+      let hadApproval = false
+
+      function resetSeat() {
+        if (seat === null) return
+        seat.style.removeProperty('height')
+        seat.style.removeProperty('overflow')
+        seat.style.removeProperty('justify-content')
+      }
+
+      function morph(incoming) {
+        if (seat === null || !seat.isConnected) return
+        if (reduce !== null && reduce.matches) return
+        if (motionOff() || chatOff()) return
+        if (animating !== null) {
+          try { animating.cancel() } catch { /* already settled */ }
+          animating = null
+        }
+        resetSeat()
+        const to = seat.getBoundingClientRect().height
+        const from = lastHeight
+        // A height jump under ~2px needs no motion; just resync the baseline.
+        if (!(from > 0) || Math.abs(to - from) < 2) {
+          lastHeight = to
+          return
+        }
+        lastHeight = to
+        // Growing the seat is safe: it is sticky and bottom-anchored, so it
+        // lifts over the transcript instead of moving it. Shrinking it removes
+        // scroll content and would clamp a reader parked at the floor, so the
+        // close direction only cross-fades and lets the layout settle itself.
+        if (to < from) {
+          incoming.animate(
+            [{ opacity: 0 }, { opacity: 1 }],
+            { duration: 200, easing: EASE, fill: 'none' },
+          )
+          return
+        }
+        // Bottom-align the incoming card while the seat is shorter than it, so
+        // the growth reads as the box expanding upward over the transcript.
+        seat.style.overflow = 'hidden'
+        seat.style.justifyContent = 'flex-end'
+        seat.style.height = `${from}px`
+        incoming.animate(
+          [{ opacity: 0 }, { opacity: 1 }],
+          { duration: 200, easing: EASE, fill: 'none' },
+        )
+        const animation = safeAnimate(seat,
+          [{ height: `${from}px` }, { height: `${to}px` }],
+          { duration: 220, easing: EASE, fill: 'forwards' },
+        )
+        if (animation === null) {
+          resetSeat()
+          return
+        }
+        animating = animation
+        let settled = false
+        const finish = () => {
+          if (settled) return
+          settled = true
+          // A superseded animation settles asynchronously: clearing the seat
+          // then would strip the height the newer morph is animating.
+          if (animating !== animation) return
+          animating = null
+          resetSeat()
+          try { animation.cancel() } catch { /* already settled */ }
+        }
+        animation.onfinish = finish
+        animation.oncancel = finish
+      }
+
+      function bind() {
+        frame = 0
+        const scroller = document.querySelector('[data-conversation-scroll]')
+        const next = scroller === null ? null : scroller.querySelector('[data-composer-seat]')
+        if (next === null) {
+          if (attempts++ < 150) frame = requestAnimationFrame(bind)
+          return
+        }
+        if (next === seat) return
+        attempts = 0
+        if (observer !== null) observer.disconnect()
+        if (sizeObserver !== null) sizeObserver.disconnect()
+        seat = next
+        lastHeight = next.getBoundingClientRect().height
+        sizeObserver = new ResizeObserver(() => {
+          if (animating !== null) return
+          lastHeight = next.getBoundingClientRect().height
+        })
+        sizeObserver.observe(next)
+        observer = new MutationObserver(() => {
+          const approval = next.querySelector('[data-approval-key]')
+          const hasApproval = approval !== null
+          // Only the approval boundary animates: a composer remount for any
+          // other reason (session switch) must not morph.
+          if (hasApproval === hadApproval) {
+            hadApproval = hasApproval
+            return
+          }
+          hadApproval = hasApproval
+          const incoming = approval ?? next.querySelector('[data-composer-card]')
+          if (incoming === null) return
+          // Defer to the next task so the seat has its final natural height
+          // before the animation captures it.
+          if (settle !== 0) clearTimeout(settle)
+          settle = window.setTimeout(() => {
+            settle = 0
+            morph(incoming)
+          }, 0)
+        })
+        observer.observe(next, { childList: true, subtree: true })
+        hadApproval = next.querySelector('[data-approval-key]') !== null
+      }
+
+      // Swapping sessions replaces the seat; rebind on the next interaction.
+      const onClick = () => {
+        if (seat === null || !seat.isConnected) bind()
+      }
+
+      document.addEventListener('click', onClick, true)
+      attempts = 1
+      frame = requestAnimationFrame(bind)
+      return () => {
+        document.removeEventListener('click', onClick, true)
+        if (frame !== 0) cancelAnimationFrame(frame)
+        if (settle !== 0) clearTimeout(settle)
+        if (animating !== null) {
+          try { animating.cancel() } catch { /* already settled */ }
+          animating = null
+        }
+        if (observer !== null) observer.disconnect()
+        if (sizeObserver !== null) sizeObserver.disconnect()
+        resetSeat()
+        seat = null
+        observer = null
+        sizeObserver = null
+      }
+    }
+
+    /**
+     * Publish the conversation header's height as --dsm-header-h so the scroll
+     * body can reserve exactly that much top padding under the lifted glass.
+     * The header grows when its tab strip wraps, so the value is measured, not
+     * assumed.
+     * @returns disposer removing the observer, listener, frame and property.
+     */
+    function installHeaderGlass() {
+      if (typeof document === 'undefined' || !hasResizeObserver() || !hasRaf()) {
+        return () => {}
+      }
+      // Scoped to the conversation column: this build also renders
+      // header[data-window-drag] inside the settings and plugin pages.
+      const HEADER = 'div[data-phase] header[data-window-drag]'
+      let header = null
+      let observer = null
+      let frame = 0
+      let attempts = 0
+
+      let published = -1
+      function publish() {
+        if (header === null || !header.isConnected) return
+        const height = Math.round(header.getBoundingClientRect().height)
+        if (height < 1 || height === published) return
+        published = height
+        document.documentElement.style.setProperty('--dsm-header-h', `${height}px`)
+      }
+
+      function bind() {
+        frame = 0
+        const next = document.querySelector(HEADER)
+        if (next === header) return
+        if (observer !== null) observer.disconnect()
+        observer = null
+        header = next
+        if (next === null) {
+          published = -1
+          document.documentElement.style.removeProperty('--dsm-header-h')
+          if (attempts++ < 150) frame = requestAnimationFrame(bind)
+          return
+        }
+        attempts = 0
+        publish()
+        observer = new ResizeObserver(publish)
+        observer.observe(next)
+      }
+
+      // Session switches remount the header; rebind before the next paint.
+      const onClick = () => {
+        if (header === null || !header.isConnected) bind()
+        else publish()
+      }
+
+      document.addEventListener('click', onClick, true)
+      attempts = 1
+      frame = requestAnimationFrame(bind)
+      return () => {
+        document.removeEventListener('click', onClick, true)
+        if (frame !== 0) cancelAnimationFrame(frame)
+        if (observer !== null) observer.disconnect()
+        published = -1
+        document.documentElement.style.removeProperty('--dsm-header-h')
+        header = null
+        observer = null
+      }
+    }
+
+    /* ================================================================== *
+     * § 7a · Surface entrance controller
+     * One observer, one engine: every surface the app portals (menu, listbox,
+     * dialog, alertdialog, tooltip) gets a JS entrance exactly once, so a
+     * re-render can never replay or freeze it. The model dropdown is excluded
+     * here because it owns a staggered entrance in the model controller.
+     * ================================================================== */
+
+    /**
+     * Enter newly mounted overlays.
+     *
+     * A CSS keyframe could not do this safely: it re-runs whenever the engine
+     * or React recreates the node, and its fill keeps the after state attached
+     * after the surface is reused. Here the animation is owned by an engine
+     * that is disposed with the controller, the start state lives inside the
+     * animation, and each element is entered once (WeakSet), so nothing can
+     * flash a second time.
+     *
+     * @returns disposer removing the observer, the engine and any accept.
+     */
+    function installSurfaceMotion() {
+      if (
+        typeof document === 'undefined'
+        || typeof MutationObserver !== 'function'
+        || typeof getComputedStyle !== 'function'
+      ) {
+        return () => {}
+      }
+      const reduce = reducedMotionQuery()
+      const SELECTOR = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [role="tooltip"]'
+      const engine = createMotionEngine()
+      /** Surfaces already entered (or already on screen when we bound). */
+      const entered = new WeakSet()
+      let observer = null
+      let scanFrame = 0
+
+      const off = () => motionOff() || overlaysOff() || isReduced(reduce)
+
+      function options(duration, easing) {
+        return { duration: duration * motionScale(), easing, fill: 'none' }
+      }
+
+      function enter(element) {
+        if (entered.has(element) || element.hasAttribute('data-dsm-ghost')) return
+        entered.add(element)
+        if (off()) return
+        // The dropdown owns its staggered entrance. Its marker may not be set
+        // yet when the portal mounts, so the anchor variable is checked too.
+        if (element.closest('[data-dsm-model-menu]') !== null) return
+        if (element.matches('[role="menu"]')
+          && element.closest('[style*="--dsh-model-anchor"]') !== null) return
+        if (element.matches('[role="tooltip"]')) {
+          engine.enter(element, undefined, options(130, 'cubic-bezier(0.32, 0.72, 0, 1)'))
+          return
+        }
+        if (element.matches('[role="dialog"], [role="alertdialog"]')) {
+          engine.enter(element, { translate: '0 10px', scale: 0.96 },
+            options(340, 'cubic-bezier(0.22, 1, 0.36, 1)'))
+          return
+        }
+        // menu / listbox: anchored from its top edge.
+        element.style.transformOrigin = '50% 0'
+        engine.enter(element, { translate: '0 6px', scale: 0.97 },
+          options(230, 'cubic-bezier(0.22, 1, 0.36, 1)'),
+          () => { element.style.removeProperty('transform-origin') })
+      }
+
+      /** Enter everything currently on screen without animating (first bind). */
+      function prime() {
+        for (const element of document.querySelectorAll(SELECTOR)) entered.add(element)
+      }
+
+      function scan() {
+        scanFrame = 0
+        for (const element of document.querySelectorAll(SELECTOR)) enter(element)
+      }
+
+      function schedule() {
+        scanFrame = 0
+        if (typeof requestAnimationFrame !== 'function') {
+          scan()
+          return
+        }
+        scanFrame = requestAnimationFrame(scan)
+      }
+
+      prime()
+      observer = new MutationObserver(records => {
+        PERF.frame('surface:mutate')
+        if (off()) return
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeType !== 1) continue
+            // A batch may add a wrapper around a surface; one scheduled scan
+            // resolves both cases without walking the tree twice.
+            if (node.matches(SELECTOR) || node.querySelector(SELECTOR) !== null) {
+              schedule()
+              return
+            }
+          }
+        }
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+
+      return () => {
+        observer?.disconnect()
+        observer = null
+        if (scanFrame !== 0) cancelAnimationFrame(scanFrame)
+        engine.dispose()
+      }
+    }
+
+    /* ================================================================== *
+     * § 7 · Overlays and app chrome
+     * Exit ghosts, todo/dock panel heights, back-to-bottom.
+     * ================================================================== */
+
+    /**
+     * Fade an overlay out after the app unmounts it: a pointer-inert clone keeps
+     * the closing frame alive for one short exit animation.
+     * @returns disposer removing listeners and leftovers.
+     */
+    function installExitGhosts() {
+      if (
+        typeof document === 'undefined'
+        || typeof Element === 'undefined'
+        || typeof Element.prototype.animate !== 'function'
+      ) {
+        return () => {}
+      }
+      const reduce = reducedMotionQuery()
+      const OVERLAY = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [data-dsm-model-menu]'
+      const ghosts = new Set()
+
+      function visibleOverlays() {
+        // Skip our own ghosts: they keep role=menu/dialog for 170ms and a
+        // second Escape/outside-press would clone the fading clone.
+        return [...document.querySelectorAll(OVERLAY)].filter(element =>
+          !element.hasAttribute('data-dsm-ghost')
+          && !element.hasAttribute('inert')
+          && !ghosts.has(element)
+          && element.getClientRects().length > 0)
+      }
+
+      /** The settings panel lives in the left column; find its visible box. */
+      function settingsPanel() {
+        for (const element of document.querySelectorAll('[data-slot="sidebar.settings"]')) {
+          const rect = element.getBoundingClientRect()
+          if (rect.width > 180 && rect.height > 180) return element
+        }
+        return null
+      }
+
+      /** The active right-hand page behind the keyed main outlet. */
+      function mainPanel() {
+        const outlet = document.querySelector('[data-slot="main"]')
+        return outlet === null ? null : outlet.firstElementChild
+      }
+
+      function enterPanel(element) {
+        if (element === null || reduce !== null && reduce.matches) return
+        safeAnimate(element, 
+          [{ opacity: 0.35, translate: '10px 0' }, { opacity: 1, translate: '0 0' }],
+          { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        )
+      }
+
+      let panelFrame = 0
+      function schedulePanelSwitch() {
+        if (panelFrame !== 0) return
+        const before = mainPanel()
+        if (before === null) return
+        const rect = before.getBoundingClientRect()
+        panelFrame = requestAnimationFrame(() => {
+          panelFrame = 0
+          const after = mainPanel()
+          if (after === before || after === null) return
+          if (!before.isConnected) ghost(before, rect)
+          enterPanel(after)
+        })
+      }
+
+      function ghost(source, rectOverride) {
+        if (document.documentElement.dataset.dsmMotion === 'off') return
+        if (overlaysOff()) return
+        if (reduce !== null && reduce.matches) return
+        if (source.hasAttribute('data-dsm-ghost') || ghosts.has(source)) return
+        if (!source.isConnected && rectOverride === undefined) return
+        const rect = rectOverride ?? source.getBoundingClientRect()
+        if (rect.width < 8 || rect.height < 8) return
+        // Large panels (whole conversation pages) are too costly to deep-clone;
+        // skip the exit frame instead of stuttering. Applies also to the
+        // disconnected-panel path, which previously bypassed the cap.
+        if (source.querySelectorAll('*').length > 1500) return
+        const clone = source.cloneNode(true)
+        clone.removeAttribute('id')
+        clone.removeAttribute('data-dsm-model-menu')
+        clone.removeAttribute('data-dsm-effort-track')
+        clone.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'))
+        clone.querySelectorAll('[data-dsm-effort-thumb]').forEach(node => node.remove())
+        clone.querySelectorAll('[data-dsm-ghost]').forEach(node => node.remove())
+        clone.setAttribute('aria-hidden', 'true')
+        clone.setAttribute('inert', '')
+        clone.setAttribute('data-dsm-ghost', '')
+        Object.assign(clone.style, {
+          position: 'fixed',
+          left: `${rect.left}px`,
+          top: `${rect.top}px`,
+          width: `${rect.width}px`,
+          height: `${rect.height}px`,
+          margin: '0',
+          zIndex: '1199',
+          pointerEvents: 'none',
+          animation: 'none',
+          transformOrigin: '50% 100%',
+        })
+        document.body.append(clone)
+        ghosts.add(clone)
+        const animation = safeAnimate(
+          clone,
+          [{ opacity: 1, translate: '0 0', scale: 1 }, { opacity: 0, translate: '0 6px', scale: 0.98 }],
+          { duration: 170, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+        )
+        if (animation === null) {
+          clone.remove()
+          ghosts.delete(clone)
+          return
+        }
+        let settled = false
+        const finish = () => {
+          if (settled) return
+          settled = true
+          clone.remove()
+          ghosts.delete(clone)
+        }
+        // oncancel too: a cancelled ghost must not strand a frozen clone.
+        animation.onfinish = finish
+        animation.oncancel = finish
+      }
+
+      function onPointerDown(event) {
+        const target = event.target
+        if (!(target instanceof Element)) return
+        // Switching the right-hand page from the left column: snapshot the
+        // leaving panel, then ease the arriving one in.
+        if (target.closest('[data-slot="sidebar"]') !== null) schedulePanelSwitch()
+        const trigger = target.closest('button, [role="button"], a')
+        if (trigger !== null) {
+          const label = `${trigger.getAttribute('aria-label') ?? ''} ${trigger.getAttribute('title') ?? ''} ${trigger.textContent ?? ''}`
+          if (/settings|设置/i.test(label)) {
+            const panel = settingsPanel()
+            if (panel !== null) {
+              ghost(panel)
+              return
+            }
+          }
+        }
+        // A selection row closes its menu; keep the closing frame.
+        const row = target.closest('[role="menuitemradio"], [role="option"]')
+        if (row !== null) {
+          if (row.closest('[data-dsm-effort-track]') !== null) return
+          const menu = row.closest(OVERLAY)
+          if (menu !== null) ghost(menu)
+          return
+        }
+        // A dialog's own close/cancel control.
+        const dialog = target.closest('[role="dialog"], [role="alertdialog"]')
+        if (dialog !== null) {
+          const button = target.closest('button')
+          if (button !== null) {
+            const label = `${button.getAttribute('aria-label') ?? ''} ${button.getAttribute('title') ?? ''} ${button.textContent ?? ''}`
+            if (/close|cancel|dismiss|关闭|取消/i.test(label)) ghost(dialog)
+          }
+          return
+        }
+        // Outside press: every open menu, including nested submenus.
+        for (const overlay of visibleOverlays()) {
+          if (overlay.contains(target)) continue
+          if (overlay.matches('[role="dialog"], [role="alertdialog"]')) continue
+          ghost(overlay)
+        }
+      }
+
+      function onKeyDown(event) {
+        if (event.key !== 'Escape') return
+        for (const overlay of visibleOverlays()) ghost(overlay)
+      }
+
+      document.addEventListener('pointerdown', onPointerDown, true)
+      document.addEventListener('keydown', onKeyDown, true)
+      return () => {
+        document.removeEventListener('pointerdown', onPointerDown, true)
+        document.removeEventListener('keydown', onKeyDown, true)
+        if (panelFrame !== 0) cancelAnimationFrame(panelFrame)
+        panelFrame = 0
+        for (const clone of ghosts) clone.remove()
+        ghosts.clear()
+      }
+    }
+
+    /**
+     * The todo panel above the composer expands from its header. Ease the panel
+     * height between the collapsed header and the open list so it unfolds and
+     * folds instead of switching; the composer card keeps its bottom anchor.
+     * @returns disposer removing the click listener.
+     */
+    function installTodoPanelMotion() {
+      if (typeof document === 'undefined' || !hasRaf()) {
+        return () => {}
+      }
+      const reduce = reducedMotionQuery()
+      let frame = 0
+      let pending = null
+      let activePanel = null
+
+      function flush() {
+        frame = 0
+        if (pending === null) return
+        const { panel, before } = pending
+        pending = null
+        if (!panel.isConnected) return
+        if (motionOff() || chatOff()) return
+        if (isReduced(reduce)) return
+        const after = panel.getBoundingClientRect().height
+        if (Math.abs(after - before) < 1 || after < 1) return
+        activePanel = panel
+        animatePanelHeight(panel, before, after, 330)
+      }
+
+      function onClick(event) {
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const toggle = target.closest('[data-testid="todo-panel"] button[aria-expanded]')
+        if (toggle === null) return
+        const panel = toggle.closest('[data-testid="todo-panel"]')
+        if (panel === null) return
+        pending = { panel, before: panel.getBoundingClientRect().height }
+        if (frame === 0) frame = requestAnimationFrame(flush)
+      }
+
+      document.addEventListener('click', onClick, true)
+      return () => {
+        document.removeEventListener('click', onClick, true)
+        if (frame !== 0) cancelAnimationFrame(frame)
+        pending = null
+        if (activePanel !== null) cancelPanelHeight(activePanel)
+        activePanel = null
+      }
+    }
+
+    /**
+     * The zone above the composer card (task list, docks) mounts or hides on a
+     * click. Ease its height so it unfolds upward and folds away instead of
+     * switching; the card below keeps the same bottom anchor.
+     * @returns disposer removing the click listener.
+     */
+    function installDockExpandMotion() {
+      if (typeof document === 'undefined' || !hasRaf()) {
+        return () => {}
+      }
+      const reduce = reducedMotionQuery()
+      let frame = 0
+      let pending = null
+      let activeZone = null
+
+      function zone() {
+        return document.querySelector('[data-slot="conversation.input.dock"]')
+          ?? document.querySelector('[data-slot="conversation.composer.bar"]')?.previousElementSibling
+          ?? null
+      }
+
+      function flush() {
+        frame = 0
+        if (pending === null) return
+        const { element, before } = pending
+        pending = null
+        if (!element.isConnected) return
+        if (motionOff() || chatOff()) return
+        if (isReduced(reduce)) return
+        const after = element.getBoundingClientRect().height
+        if (Math.abs(after - before) < 1 || after < 1) return
+        activeZone = element
+        animatePanelHeight(element, before, after, 330)
+      }
+
+      function onClick(event) {
+        const target = event.target
+        if (!(target instanceof Element)) return
+        if (target.closest('[data-testid="todo-panel"]') !== null) return
+        if (target.closest('[data-composer-card]') === null) return
+        const element = zone()
+        if (element === null) return
+        const before = element.getBoundingClientRect().height
+        if (before < 1 && element.childElementCount === 0) return
+        pending = { element, before }
+        if (frame === 0) frame = requestAnimationFrame(flush)
+      }
+
+      document.addEventListener('click', onClick, true)
+      return () => {
+        document.removeEventListener('click', onClick, true)
+        if (frame !== 0) cancelAnimationFrame(frame)
+        pending = null
+        if (activeZone !== null) cancelPanelHeight(activeZone)
+        activeZone = null
+      }
+    }
+
+    /**
+     * The back-to-bottom button jumps instantly. Intercept one click, ease the
+     * scroller to its floor, then hand the original action back so the app's
+     * follow state settles at the bottom.
+     * @returns disposer removing listeners.
+     */
+    function installScrollToBottomMotion() {
+      if (typeof document === 'undefined' || typeof requestAnimationFrame !== 'function') {
+        return () => {}
+      }
+      const reduce = reducedMotionQuery()
+      const synthetic = new WeakSet()
+      let cancel = null
+      let resend = 0
+
+      function scrollerOf() {
+        const outermost = document.querySelector('[data-conversation-scroll]')
+        if (outermost !== null && outermost.scrollHeight > outermost.clientHeight + 4) return outermost
+        const flow = document.querySelector('[data-chat-flow]')
+        let node = flow
+        while (node !== null) {
+          const style = getComputedStyle(node)
+          if (/(auto|overlay|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight + 4) return node
+          node = node.parentElement
+        }
+        return outermost
+      }
+
+      function animateScroll(element, from, to) {
+        const start = performance.now()
+        const duration = 420
+        const step = now => {
+          const t = Math.min(1, (now - start) / duration)
+          const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+          element.scrollTop = from + (to - from) * eased
+          if (t < 1) cancel = requestAnimationFrame(step)
+          else {
+            cancel = null
+          }
+        }
+        cancel = requestAnimationFrame(step)
+      }
+
+      function stop() {
+        if (cancel !== null) {
+          cancelAnimationFrame(cancel)
+          cancel = null
+        }
+        // A gesture interrupted the glide: cancel the deferred synthetic click
+        // too, otherwise the app snaps to the floor and undoes the scroll.
+        if (resend !== 0) {
+          clearTimeout(resend)
+          resend = 0
+        }
+      }
+
+      function onClick(event) {
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const button = target.closest('button[aria-label]')
+        if (button === null) return
+        const label = button.getAttribute('aria-label') ?? ''
+        if (!/底部|bottom/i.test(label)) return
+        if (button.closest('[data-conversation-scroll], [data-slot="conversation.chat.flow"]') === null) return
+        if (synthetic.has(button)) {
+          synthetic.delete(button)
+          return
+        }
+        if (document.documentElement.dataset.dsmMotion === 'off') return
+        if (document.documentElement.dataset.dsmChat === 'off') return
+        if (reduce !== null && reduce.matches) return
+        const scroller = scrollerOf()
+        if (scroller === null) return
+        const targetTop = scroller.scrollHeight - scroller.clientHeight
+        if (targetTop - scroller.scrollTop < 2) return
+        event.preventDefault()
+        event.stopPropagation()
+        stop()
+        holdViewport(460)
+        animateScroll(scroller, scroller.scrollTop, targetTop)
+        resend = window.setTimeout(() => {
+          resend = 0
+          // The button may have unmounted during the glide; a click on a
+          // detached node is a no-op in the app, so skip it deliberately
+          // instead of synthesising against a dead tree.
+          if (!button.isConnected) return
+          synthetic.add(button)
+          button.click()
+        }, 440)
+      }
+
+      document.addEventListener('click', onClick, true)
+      document.addEventListener('wheel', stop, { capture: true, passive: true })
+      document.addEventListener('touchstart', stop, { capture: true, passive: true })
+      return () => {
+        document.removeEventListener('click', onClick, true)
+        document.removeEventListener('wheel', stop, true)
+        document.removeEventListener('touchstart', stop, true)
+        stop()
+        if (resend !== 0) clearTimeout(resend)
+      }
+    }
+
+    /* NOTE: the former installComposerMotion (a second ResizeObserver +
+       send-ghost + CTA-pop implementation) was deleted: it was never
+       registered, and wiring it up would double-animate the composer.
+       installSendTransitions below is the single composer controller. */
+
+
+
+    /* ================================================================== *
+     * § 6 · Send timeline and conversation scroll
+     * One controller: card height, the send bridge, and the viewport reveal
+     * that follows new rows.
+     * ================================================================== */
+
+    /**
+     * Event-driven composer transitions: new-line height easing on input and
+     * Enter, a ghost of the outgoing text on send, and an entrance for rows
+     * added to the chat flow. Listens on input events instead of relying on a
+     * ResizeObserver, so growth animations fire even when layout observation
+     * is missed.
+     * @returns disposer removing listeners and observers.
+     */
+    function installSendTransitions() {
+      // Preflight EVERY capability this controller needs before attaching a
+      // single listener: the apply() wrapper can only dispose what was
+      // returned, so a mid-install throw (e.g. ResizeObserver constructed in
+      // bindCard) would otherwise leak the document listeners below.
+      if (typeof document === 'undefined' || !hasRaf() || !hasResizeObserver() || !hasAnimate()) {
+        return () => {}
+      }
+      const reduce = reducedMotionQuery()
+      const off = () => motionOff() || chatOff() || isReduced(reduce)
+      let flowObserver = null
+      let flowFrame = 0
+      let flowTries = 0
+      let boundFlowEl = null
+      // Active send-ghost cleanup (also invoked by the disposer).
+      let sendCleanup = null
+      // Entrances are JS-owned: one engine per controller, disposed with it.
+      const rowMotion = createMotionEngine()
+      const enteredRows = new WeakSet()
+
+      function card() { return document.querySelector('[data-composer-card]') }
+
+      /* ------------------------------------------------------------------ *
+       * Send flow bridge.
+       *
+       * Geometry fact: the composer seat is the last flex item of the scroll
+       * body, so its height is part of the scroll content. When the draft is
+       * cleared the card collapses by `d`, the content shrinks by `d`, and a
+       * reader parked at the floor gets scrollTop clamped down by `d` — the
+       * transcript is dragged downward before the new row pushes it back up.
+       *
+       * The bridge runs in three phases:
+       *   1. hold   — a spacer above the seat replaces exactly the height the
+       *               card loses, so the content height never changes while the
+       *               card shrinks; the viewport is pinned to its pre-send
+       *               position so neither the app's follow nor a clamp can move
+       *               it. Net motion: none.
+       *   2. land   — the new user row arrives; its height is recorded and the
+       *               hold continues until the collapse stops changing (the
+       *               reveal is deferred, so it cannot race the release).
+       *   3. settle — the spacer is paid back in one frame, leaving a residual
+       *               only when the row is shorter than the reclaimed height
+       *               (then the flow holds still instead of moving down), and
+       *               one upward glide runs from the held position to the floor.
+       * The reservation itself runs for every send, floor or history alike; the
+       * viewport pin and the settling glide only happen when the reader was at
+       * the floor, so sending from history leaves the view exactly where it was.
+       * ------------------------------------------------------------------ */
+      /* ------------------------------------------------------------------ *
+       * Row stage (the "outer box" playback).
+       *
+       * When a live turn adds DOM, the element enters at zero height and grows
+       * to its laid-out size with the same catch-up law the text blocks use.
+       * The inside is laid out normally the whole time, so every measurement
+       * (markdown reflow, tool output, images) is already final when playback
+       * starts, and nothing below the element moves while it plays.
+       *
+       * The element itself is the box: the host and this bundle both select
+       * rows as direct children (`[data-slot=flow] > [data-chat-flow-kind]`),
+       * so an extra wrapper would break layout and grouping. Height is the box.
+       *
+       * The bottom edge carries a fade that is animated, not set once:
+       *   - a 25px band appears over 150ms while the content grows;
+       *   - it is only used when the element is taller than 100px, so small
+       *     rows simply appear;
+       *   - once the height matches the content the band shrinks to zero over
+       *     220ms, hugging the bottom, and only then are the inline styles
+       *     removed. Nothing outlives the playback, and a teardown mid-flight
+       *     clears the same styles without touching the DOM.
+       * ------------------------------------------------------------------ */
+      const stage = {
+        /** @type {Map<Element, { total: number, revealed: number, phase: 'grow'|'fade', fade: number, fadeFrom: number, fadeAt: number, fadeOn: boolean }>} */
+        items: new Map(),
+        frame: 0,
+        lastTs: 0,
+        /** Bridge spacer still owed to the element that is growing. */
+        owed: null,
+        /** Staged elements whose content changed since the last measurement. */
+        dirty: new Set(),
+        /** Candidates waiting for the next batch pass. */
+        queued: new Set(),
+        /** Retries when a batch arrives outside the live window. */
+        retries: 0,
+        queueFrame: 0,
+        /** Time accumulated for the throttled growth pass. */
+        pendingDt: 0,
+      }
+
+      const STAGE_TAU = 110
+      const STAGE_MIN_RATE = 0.12
+      const STAGE_SNAP = 0.4
+      /** Height of the bottom fade band. */
+      const STAGE_FADE_PX = 25
+      /** Below this box height the fade is not worth painting. */
+      const STAGE_FADE_MIN = 100
+      /** Intro ramp of the band. */
+      const STAGE_FADE_IN = 150
+      /** Outro of the band once the box reached its content height. */
+      const STAGE_FADE_OUT = 220
+
+      const STAGED = 'data-dsm-staged'
+
+      function stageFade(element, px) {
+        element.style.setProperty('--dsm-stage-fade', `${Math.max(0, px).toFixed(2)}px`)
+      }
+
+      function stageEnd(element) {
+        PERF.trace('stage.end', '')
+        stage.items.delete(element)
+        element.removeAttribute(STAGED)
+        element.style.removeProperty('max-height')
+        element.style.removeProperty('height')
+        element.style.removeProperty('--dsm-stage-fade')
+        if (stage.owed !== null && stage.owed.element === element) {
+          // The element finished before it could pay the bridge back; release
+          // what is left exactly as a residual would be released.
+          if (stage.owed.spacer.isConnected) stage.owed.spacer.style.height = `${stage.owed.remaining.toFixed(2)}px`
+          releaseResidual = stage.owed.spacer
+          stage.owed = null
+        }
+      }
+
+      function stageEnsure() {
+        if (stage.frame !== 0) return
+        stage.frame = requestAnimationFrame(stageTick)
+      }
+
+      function stageTick(now) {
+        stage.frame = 0
+        PERF.frame('stage')
+        const stageDone = PERF.mark('stage:frame')
+        try {
+        const dt = stage.lastTs === 0 ? 16 : Math.min(64, Math.max(0, now - stage.lastTs))
+        stage.lastTs = now
+        // Same 32ms budget as the text reveal: one layout pass per write batch
+        // instead of one per staged element.
+        stage.pendingDt += dt
+        if (stage.pendingDt < 32 && stage.items.size > 0) {
+          stage.frame = requestAnimationFrame(stageTick)
+          return
+        }
+        const stepDt = stage.pendingDt
+        stage.pendingDt = 0
+        let alive = false
+        for (const [element, item] of stage.items) {
+          if (!element.isConnected) {
+            stageEnd(element)
+            continue
+          }
+          if (item.phase === 'grow') {
+            // The target is re-measured only when the element's subtree
+            // actually changed (the flow observer flags it) and at most every
+            // 80ms. Reading layout every frame was the single most expensive
+            // thing in the sampler: one scrollHeight read forces a full layout
+            // of the transcript (~1ms here, 30ms on a long one).
+            if (stage.dirty.has(element) && now - item.measuredAt >= 80) {
+              stage.dirty.delete(element)
+              item.measuredAt = now
+              // Same reasoning as the text blocks: read the content height
+              // through the clamp instead of lifting it. A lifted clamp briefly
+              // makes the transcript taller than what is on screen, and anything
+              // reading the floor in that window scrolls up before the clamp is
+              // restored.
+              PERF.read('stage:measure')
+              const natural = element.scrollHeight
+              if (natural > 0 && natural > item.revealed) item.total = natural
+            }
+            const total = Math.max(item.total, item.revealed)
+            if (item.fadeOn) {
+              item.fade = Math.min(STAGE_FADE_PX, item.fade + (dt / STAGE_FADE_IN) * STAGE_FADE_PX)
+              stageFade(element, item.fade)
+            }
+            const pending = total - item.revealed
+            if (pending > STAGE_SNAP) {
+              item.revealed = Math.min(total, item.revealed + Math.max(pending * revealRate(total, stepDt), pending * STAGE_MIN_RATE))
+              element.style.maxHeight = `${item.revealed.toFixed(2)}px`
+              stagePayOwed(element, item)
+              alive = true
+              continue
+            }
+            // Reached the content height: release the clamp (auto height is the
+            // same number, so nothing moves) and retire the band.
+            item.revealed = total
+            element.style.removeProperty('max-height')
+            item.phase = 'fade'
+            item.fadeFrom = item.fade
+            item.fadeAt = now
+            stagePayOwed(element, item)
+            alive = true
+            continue
+          }
+          const elapsed = now - item.fadeAt
+          const progress = Math.min(1, elapsed / STAGE_FADE_OUT)
+          const fade = item.fadeFrom * (1 - progress)
+          if (progress >= 1 || fade <= 0.2) {
+            stageEnd(element)
+            continue
+          }
+          stageFade(element, fade)
+          alive = true
+        }
+        if (alive) stage.frame = requestAnimationFrame(stageTick)
+        else stage.lastTs = 0
+        } finally { stageDone() }
+      }
+
+      /** Keep the content height constant while the bridge spacer is owed. */
+      function stagePayOwed(element, item) {
+        if (stage.owed === null || stage.owed.element !== element) return
+        const remaining = Math.max(0, stage.owed.drop - item.revealed)
+        stage.owed.remaining = remaining
+        if (remaining <= 0.5) {
+          if (stage.owed.spacer.isConnected) stage.owed.spacer.remove()
+          stage.owed = null
+          return
+        }
+        if (stage.owed.spacer.isConnected) stage.owed.spacer.style.height = `${remaining.toFixed(2)}px`
+      }
+
+      /**
+       * Only a live turn plays: a session being opened inserts its history as
+       * rows too, and those must appear at their natural height. The signals
+       * cover the send gesture, streaming text and the tool phase in between.
+       */
+      let liveUntil = 0
+      let liveCheckedAt = 0
+      let liveCached = false
+      const LIVE_TAIL_MS = 4000
+
+      /**
+       * A turn is live while it sends, streams or runs, and for a short tail
+       * after that: the turn tail card, the action row and the changed-file
+       * card all arrive once streaming has already stopped. Without the window
+       * they would pop in while everything around them plays.
+       */
+      function turnActive() {
+        const now = performance.now()
+        // A send is unconditionally live. The memo below can still hold a
+        // "false" from the typing phase for up to 150ms, and the user bubble is
+        // the very first element that arrives after the send — that stale
+        // answer is why it never played.
+        if (bridge !== null || pendingBridge !== null) {
+          liveCached = true
+          liveCheckedAt = now
+          liveUntil = now + LIVE_TAIL_MS
+          return true
+        }
+        // Three document queries per call was measurable: one send queues 160
+        // candidates. The answer cannot change meaningfully within 150ms.
+        if (now - liveCheckedAt < 150) return now < liveUntil || liveCached
+        liveCheckedAt = now
+        liveCached = bridge !== null
+          || document.querySelector('[data-streaming]') !== null
+          || document.querySelector('[data-chat-running]') !== null
+          || document.querySelector('[data-holding]') !== null
+        if (liveCached) liveUntil = now + LIVE_TAIL_MS
+        return liveCached || now < liveUntil
+      }
+
+      /**
+       * The transcript is everything inside the conversation scroller that is
+       * not the composer or the header: rows, the turn tail, tool displays.
+       */
+      function inTranscript(element) {
+        if (element.closest('[data-composer-seat], [data-slot="conversation.composer.bar"], header[data-window-drag]') !== null) return false
+        return element.closest('[data-conversation-scroll], [data-conversation-content], [data-slot="conversation.chat.flow"], [data-chat-flow]') !== null
+      }
+
+      /**
+       * Queue a candidate instead of measuring it on the spot.
+       *
+       * Candidates arrive from the mutation observer, and measuring one forces
+       * a layout; staging it then invalidates layout again, so measuring the
+       * next candidate forces another full layout. A send queued 160
+       * candidates, which is how a single frame reached 40ms. Everything is
+       * drained in one rAF instead: all reads first, then all writes, so a
+       * batch costs one layout at most. rAF runs before paint, so the elements
+       * are still clamped before they are ever shown.
+       */
+      function queueStage(element) {
+        PERF.count('stage:candidate')
+        if (stage.queued.has(element)) return
+        stage.queued.add(element)
+        if (stage.queueFrame !== 0) return
+        stage.queueFrame = requestAnimationFrame(flushStageQueue)
+      }
+
+      function flushStageQueue() {
+        stage.queueFrame = 0
+        const candidates = [...stage.queued]
+        stage.queued.clear()
+        if (candidates.length === 0) return
+        if (off()) { PERF.trace('stage.skip', 'motion off'); return }
+        if (!turnActive()) {
+          PERF.trace('stage.skip', `not live (${candidates.length})`)
+          // Do not drop them: the live window may open one frame later (the
+          // host commits the row before it starts the request). Retry briefly,
+          // then give up so a historical session load never plays.
+          stage.retries = (stage.retries ?? 0) + 1
+          if (stage.retries <= 3) {
+            for (const element of candidates) stage.queued.add(element)
+            stage.queueFrame = requestAnimationFrame(flushStageQueue)
+            return
+          }
+          stage.retries = 0
+          return
+        }
+        stage.retries = 0
+        const ready = []
+        for (const element of candidates) {
+          if (stage.items.has(element) || element.hasAttribute(STAGED)) continue
+          if (!element.isConnected) continue
+          if (!inTranscript(element)) { PERF.trace('stage.skip', 'not transcript'); continue }
+          if (element.hasAttribute('data-dsm-first-token')) continue
+          if (element.hasAttribute('data-dsm-send-spacer')) continue
+          // An element inside one already playing would be clipped twice.
+          if (element.parentElement !== null && element.parentElement.closest(`[${STAGED}]`) !== null) continue
+          // A node inside a row is content, not a row. Clamping it shrinks the
+          // parent row and then grows it back — the jitter seen when an answer
+          // is appended. Rows and top-level cards play; text blocks inside a
+          // row belong to the paragraph reveal.
+          if (!element.hasAttribute('data-chat-flow-kind')
+            && element.closest('[data-chat-flow-kind]') !== null) {
+            PERF.trace('stage.skip', 'inside a row')
+            continue
+          }
+          ready.push(element)
+        }
+        if (ready.length === 0) return
+        // Read pass: no writes between these, so only the first read can force
+        // a layout.
+        const heights = ready.map(element => Math.max(element.getBoundingClientRect().height, element.scrollHeight))
+        // Write pass.
+        for (let index = 0; index < ready.length; index += 1) {
+          const element = ready[index]
+          const row = element.hasAttribute('data-chat-flow-kind')
+          // Tiny rows (action buttons, separators) read better when they simply
+          // appear; playing them would just add flicker. A flow row is always
+          // played even when it was inserted empty and fills a frame later —
+          // that is exactly the case of the user bubble.
+          if (row) { beginStage(element, Math.max(heights[index], 12)); continue }
+          // Only block-level cards play outside a row. Icons and inline nodes
+          // (svg/path/span inside a tool card) were being staged and animated
+          // as if they were content.
+          if (!/^(DIV|SECTION|ARTICLE)$/.test(element.tagName)) {
+            PERF.trace('stage.skip', `inline ${element.tagName.toLowerCase()}`)
+            continue
+          }
+          if (heights[index] > 40) beginStage(element, heights[index])
+          else PERF.trace('stage.skip', `tiny ${heights[index].toFixed(0)}px`)
+        }
+      }
+
+      function beginStage(element, total) {
+        PERF.trace('stage.begin', `${element.getAttribute('data-chat-flow-kind') || element.tagName.toLowerCase()} ${total.toFixed(0)}px`)
+        element.setAttribute(STAGED, '')
+        // max-height, not height: the element keeps height:auto, so a child's
+        // bottom margin still collapses through it exactly as it does when the
+        // stage is removed — that is what stops the row from jumping by its
+        // margin at the end of the playback.
+        element.style.maxHeight = '0px'
+        stageFade(element, 0)
+        stage.items.set(element, {
+          total,
+          revealed: 0,
+          measuredAt: 0,
+          phase: 'grow',
+          fade: 0,
+          fadeFrom: 0,
+          fadeAt: 0,
+          fadeOn: total > STAGE_FADE_MIN,
+        })
+        stageEnsure()
+      }
+
+      function stageClearAll() {
+        for (const element of [...stage.items.keys()]) stageEnd(element)
+        stage.items.clear()
+        if (stage.owed !== null) {
+          if (stage.owed.spacer.isConnected) stage.owed.spacer.style.height = `${stage.owed.remaining.toFixed(2)}px`
+          releaseResidual = stage.owed.spacer
+          stage.owed = null
+        }
+        if (stage.frame !== 0) {
+          cancelAnimationFrame(stage.frame)
+          stage.frame = 0
+        }
+        stage.lastTs = 0
+      }
+
+      let bridge = null
+      /** What prepareBridge recorded for the microtask that starts the bridge. */
+      let pendingBridge = null
+      /**
+       * Spacer left behind when the new row was shorter than the reclaimed
+       * height. It is released on the next upward scroll: at that point the
+       * viewport is above the floor, so shrinking the content cannot clamp it,
+       * and the leftover gap disappears without any visible jump.
+       */
+      let releaseResidual = null
+
+      function bridgeSeat() {
+        const scroller = document.querySelector('[data-conversation-scroll]')
+        if (scroller === null) return null
+        return scroller.querySelector('[data-composer-seat]')
+      }
+
+      function clearBridge() {
+        pendingBridge = null
+        if (bridge === null) return
+        if (bridge.timer !== 0) clearTimeout(bridge.timer)
+        if (bridge.settle !== 0) clearTimeout(bridge.settle)
+        if (bridge.frame !== 0) cancelAnimationFrame(bridge.frame)
+        if (bridge.spacer.isConnected) bridge.spacer.remove()
+        bridge = null
+      }
+
+      /**
+       * Phase 1: reserve the coming collapse.
+       *
+       * The reservation runs whether or not the reader is at the floor — the
+       * collapse shrinks the scroll content in both cases, and while a reader
+       * parked at the floor gets a clamp, a reader a few pixels above it gets
+       * the same clamp once the content shrinks past them. Keeping the content
+       * height constant is the only way the viewport cannot move.
+       *
+       * `pinned` records whether the reader was at the floor: only then does
+       * the settlement glide the view up to the new tail. Sending from history
+       * keeps the view exactly where it was.
+       */
+      /**
+       * Phase 0: remember what the bridge will need, without touching the DOM.
+       *
+       * This runs inside the keydown handler, and a single forced layout on a
+       * long transcript costs ~30ms — measured by the sampler. Nothing here
+       * needs the DOM: the card height is already tracked by its
+       * ResizeObserver, and scrollTop is a cheap property read. The spacer is
+       * inserted later, in the microtask that follows the host commit and
+       * still runs before paint, so a cancelled send never inserts anything.
+       */
+      /** Open the live window explicitly: a send is live even before the host renders a running marker. */
+      function markLive() {
+        liveCached = true
+        liveCheckedAt = performance.now()
+        liveUntil = liveCheckedAt + LIVE_TAIL_MS
+      }
+
+      function prepareBridge() {
+        if (scrollEl === null || !scrollEl.isConnected) {
+          const nextScroller = scroller()
+          if (nextScroller !== null) attachScroller(nextScroller)
+        }
+        if (scrollEl === null) return
+        pendingBridge = {
+          base: lastHeight > 0 ? lastHeight : 0,
+          anchor: scrollEl.scrollTop,
+          pinned: atBottom,
+        }
+      }
+
+      /** Phase 1 (microtask): reserve the coming collapse. */
+      function beginBridge() {
+        clearBridge()
+        const prep = pendingBridge
+        pendingBridge = null
+        if (prep === null || scrollEl === null) return
+        const seat = bridgeSeat()
+        if (seat === null || seat.parentElement === null) return
+        const spacer = document.createElement('div')
+        spacer.setAttribute('data-dsm-send-spacer', '')
+        spacer.setAttribute('aria-hidden', 'true')
+        spacer.style.cssText = 'flex:0 0 auto;height:0;margin:0;padding:0;pointer-events:none;'
+        seat.parentElement.insertBefore(spacer, seat)
+        bridge = {
+          spacer,
+          base: prep.base,
+          drop: 0,
+          anchor: prep.anchor,
+          pinned: prep.pinned,
+          rowHeight: 0,
+          landed: false,
+          frame: 0,
+          settle: 0,
+          timer: window.setTimeout(() => finishBridge(false), 1200),
+        }
+      }
+
+      /** Track the card's loss and mirror it into the spacer. */
+      function trackBridge() {
+        if (bridge === null) return
+        const panel = card()
+        if (panel === null) { clearBridge(); return }
+        const drop = Math.max(0, bridge.base - panel.getBoundingClientRect().height)
+        if (Math.abs(drop - bridge.drop) < 0.5) return
+        bridge.drop = drop
+        bridge.spacer.style.height = `${drop}px`
+        // Once the row has landed, the collapse tail decides when to settle:
+        // release only after the height stops changing.
+        if (bridge.landed) scheduleFinish()
+      }
+
+      function scheduleFinish() {
+        if (bridge === null) return
+        if (bridge.settle !== 0) clearTimeout(bridge.settle)
+        bridge.settle = window.setTimeout(() => finishBridge(true), 40)
+      }
+
+      /** Phase 2 hook: the new row entered the DOM. */
+      function landBridge(row, rowHeight) {
+        if (bridge === null) return false
+        bridge.landed = true
+        bridge.rowEl = row
+        bridge.rowHeight = Math.max(0, rowHeight)
+        scheduleFinish()
+        return true
+      }
+
+      /** Phase 3: pay the compensation back, then glide upward once. */
+      function finishBridge(settled) {
+        if (bridge === null) return
+        const current = bridge
+        if (current.timer !== 0) clearTimeout(current.timer)
+        if (current.settle !== 0) clearTimeout(current.settle)
+        if (current.frame !== 0) cancelAnimationFrame(current.frame)
+        bridge = null
+        if (!settled) {
+          // No row ever landed (blocked or aborted emit): drop the spacer and
+          // let the layout settle itself. Nothing was pinned while `drop` was
+          // zero, so there is no clamp to compensate.
+          if (current.spacer.isConnected) current.spacer.remove()
+          return
+        }
+        // A staged row pays the reservation back as it grows: the spacer shrinks
+        // by exactly the height the row reveals, so the content height stays
+        // constant until the row has grown past what the composer gave back.
+        // Nothing here needs to scroll — the host follows the growth.
+        // The landed row may itself be staged, or be wrapped by a staged
+        // element; either way the spacer is paid back by that element's growth.
+        const stagedAncestor = current.rowEl === null ? null
+          : (current.rowEl.hasAttribute('data-dsm-staged')
+            ? current.rowEl
+            : current.rowEl.closest('[data-dsm-staged]'))
+        if (stagedAncestor !== null && stage.items.has(stagedAncestor) && current.drop > 0.5) {
+          stage.owed = { spacer: current.spacer, drop: current.drop, element: stagedAncestor, remaining: current.drop }
+          return
+        }
+        const residual = Math.max(0, current.drop - current.rowHeight)
+        if (residual > 0.5) {
+          // The row is shorter than the reclaimed height: keep the remainder so
+          // the flow holds still instead of being dragged down. It is released
+          // on the next upward scroll (see `trackScroll`), where releasing can
+          // no longer clamp.
+          current.spacer.style.height = `${residual}px`
+          releaseResidual = current.spacer
+        } else if (current.spacer.isConnected) {
+          current.spacer.remove()
+        }
+      }
+
+      /**
+       * The send gesture: reserve the collapse, snapshot the draft, and only
+       * start the slide once the host has actually committed the send.
+       *
+       * `event` is the original gesture (keydown or click). The host answers it
+       * in the same dispatch — a command or mention popup cancels the send with
+       * preventDefault — so the decision is deferred by one microtask, which
+       * still runs before the next paint. A blocked send therefore removes the
+       * ghost and releases the reservation without a single visible frame.
+       */
+      function fadeText(event) {
+        const panel = card()
+        if (panel === null) return
+        const editor = panel.querySelector('[contenteditable="true"]')
+        if (editor === null) return
+        const text = PERF.time('enter:text', () => (editor.textContent ?? '').trim())
+        if (text === '') return
+        // Layout compensation runs regardless of the motion switches: it is
+        // geometry, not an animation. Without it the collapse drags the
+        // transcript down even when every animation is turned off.
+        PERF.time('enter:prepare-bridge', () => prepareBridge())
+        PERF.time('enter:cancel-height', () => cancelCardHeight())
+        if (off()) {
+          // Keep the reservation: the collapse still clamps the viewport even
+          // with every animation off. It settles when the row lands (or on the
+          // timeout) and only the upward glide is skipped.
+          return
+        }
+        PERF.read('enter:rect')
+        const cardRect = PERF.time('enter:card-rect', () => panel.getBoundingClientRect())
+        // Measure the draft box in the same clean layout as the card. Reading
+        // it later, after the ghost was appended to the body, forced a full
+        // transcript layout and cost ~34ms.
+        const editorRectAtSend = PERF.time('enter:editor-rect', () => editor.getBoundingClientRect())
+        // Hold the pre-send height across the host commit, so the collapse has
+        // something real to animate from instead of popping back up.
+        PERF.time('enter:pin-composer', () => pinComposerForSend(panel))
+        markLive()
+        if (cardRect.width < 4 || cardRect.height < 4) {
+          finishBridge(false)
+          return
+        }
+        const wrapper = document.createElement('div')
+        wrapper.setAttribute('aria-hidden', 'true')
+        wrapper.setAttribute('data-dsm-send-overlay', '')
+        Object.assign(wrapper.style, {
+          position: 'fixed',
+          left: `${cardRect.left}px`,
+          top: `${cardRect.top}px`,
+          width: `${cardRect.width}px`,
+          height: `${cardRect.height}px`,
+          overflow: 'hidden',
+          borderRadius: getComputedStyle(panel).borderRadius,
+          pointerEvents: 'none',
+          zIndex: '1200',
+          // Hidden until the microtask confirms the send, so a cancelled
+          // gesture never paints the clone.
+          visibility: 'hidden',
+        })
+        // The clone is taken now, while the draft is still in the editor.
+        const clone = PERF.time('enter:clone', () => editor.cloneNode(true))
+        PERF.count('enter:clone-nodes', clone.querySelectorAll('*').length + 1)
+        clone.removeAttribute('id')
+        clone.setAttribute('aria-hidden', 'true')
+        clone.setAttribute('inert', '')
+        Object.assign(clone.style, {
+          position: 'absolute',
+          margin: '0',
+          pointerEvents: 'none',
+          whiteSpace: 'inherit',
+          wordBreak: 'inherit',
+          overflowWrap: 'inherit',
+        })
+        wrapper.append(clone)
+        document.body.append(wrapper)
+
+        const abort = () => {
+          wrapper.remove()
+          pendingBridge = null
+          finishBridge(false)
+          releaseComposerPin()
+        }
+
+        const play = () => {
+          const playDone = PERF.mark('enter:play')
+          try {
+          const distance = Math.max(0, editorRectAtSend.bottom - cardRect.top + 12)
+          wrapper.style.visibility = ''
+          editor.style.visibility = 'hidden'
+          let live = true
+          let trackFrame = 0
+          let settled = false
+          const track = () => {
+            trackFrame = 0
+            if (!live) return
+            PERF.frame('ghost')
+            const frameDone = PERF.mark('ghost:frame')
+            try {
+            const rect = panel.getBoundingClientRect()
+            wrapper.style.left = `${rect.left}px`
+            wrapper.style.top = `${rect.top}px`
+            wrapper.style.width = `${rect.width}px`
+            wrapper.style.height = `${rect.height}px`
+            const er = editor.getBoundingClientRect()
+            clone.style.left = `${er.left - rect.left}px`
+            clone.style.top = `${er.top - rect.top}px`
+            clone.style.width = `${er.width}px`
+            } finally { frameDone() }
+            trackFrame = requestAnimationFrame(track)
+          }
+          trackFrame = requestAnimationFrame(track)
+          // One exit door for the send state. Nothing here pins layout: the
+          // card collapses on its own (React clears the draft, the card
+          // ResizeObserver eases the draft scrollport), so the text slide and
+          // the height collapse start on the same frame and share one timeline.
+          const finalize = () => {
+            if (settled) return
+            settled = true
+            live = false
+            if (trackFrame !== 0) { cancelAnimationFrame(trackFrame); trackFrame = 0 }
+            wrapper.remove()
+            editor.style.removeProperty('visibility')
+            if (sendCleanup === finalizeAbort) sendCleanup = null
+          }
+          const finalizeAbort = () => finalize()
+          sendCleanup = finalizeAbort
+          let animation
+          try {
+            animation = clone.animate(
+              [{ translate: '0 0' }, { translate: `0 -${distance}px` }],
+              { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+            )
+          } catch {
+            // WAAPI refused the animation: restore the editor immediately
+            // rather than stranding visibility:hidden on the real draft.
+            finalize()
+            return
+          }
+          animation.onfinish = () => finalize()
+          animation.oncancel = () => finalize()
+          } finally { playDone() }
+        }
+
+        const confirm = () => {
+          if (event !== undefined && event.defaultPrevented) {
+            abort()
+            return
+          }
+          // The spacer goes in here: after the host commit, before paint, so
+          // the collapse cannot clamp the viewport and a blocked send never
+          // inserts anything.
+          beginBridge()
+          collapseComposer(panel)
+          // The composer now eases from its pinned pre-send height down to the
+          // natural one — one animation, one owner, no re-expand.
+          play()
+        }
+        if (event === undefined) {
+          confirm()
+          return
+        }
+        if (typeof queueMicrotask === 'function') queueMicrotask(confirm)
+        else Promise.resolve().then(confirm)
+      }
+
+      let heightAnim = null
+      /** Draft scrollbar sync throttle. */
+      let draftSyncedAt = 0
+      let draftSyncTimer = 0
+      /** A turn-scoped sample is open until the reply goes idle. */
+      let turnOpen = false
+      let turnIdleTicks = 0
+      let lastHeight = 0
+      /** Draft scrollport pinned for the send collapse (it is the only owner). */
+      let composerPin = null
+      let composerPinHeight = 0
+      /** Watches the editor until the host actually empties it. */
+      let draftWatch = null
+      let draftWatchTimer = 0
+
+      /**
+       * Composer height ownership.
+       *
+       * Two writers, never at the same time:
+       *
+       *   1. A send: this controller pins the draft scrollport to its pre-send
+       *      height *before* the host commits, then animates it down to the
+       *      natural height. Pinning is what stops the observed flash — without
+       *      it the commit already painted the collapsed card, and the
+       *      ResizeObserver path then re-expanded it to its old height for the
+       *      animation's first frame (the "small → tall → small" bounce).
+       *   2. Typing: the card's ResizeObserver eases *growth* only. A shrink
+       *      has already been painted by the host, so animating it would
+       *      re-expand the card first; shrinks are therefore left alone.
+       *
+       * `heightAnim` is the single "someone owns the scrollport" flag: the
+       * observer skips while it is set, so the two paths cannot interleave.
+       */
+      function cancelCardHeight() {
+        releaseComposerPin()
+        if (heightAnim === null) return
+        try { heightAnim.cancel() } catch { /* already settled */ }
+        heightAnim = null
+        const panel = card()
+        if (panel !== null) lastHeight = panel.getBoundingClientRect().height
+      }
+
+      function releaseComposerPin() {
+        stopDraftWatch()
+        if (composerPin === null) return
+        composerPin.style.removeProperty('height')
+        composerPin = null
+        composerPinHeight = 0
+      }
+
+      /** Phase 1 of a send: hold the pre-commit height across the commit. */
+      function pinComposerForSend(panel) {
+        cancelCardHeight()
+        const port = draftScrollport(panel)
+        if (port === null || port === panel || !port.isConnected) return
+        const height = port.getBoundingClientRect().height
+        if (!(height > 1)) return
+        PERF.trace('composer.pin', `${height.toFixed(1)}px`)
+        port.style.height = `${height.toFixed(2)}px`
+        composerPin = port
+        composerPinHeight = height
+      }
+
+      /** Phase 2 of a send: ease from the pinned height to the natural one. */
+      /**
+       * Phase 2 of a send.
+       *
+       * The host does not always clear the draft in the same task as the
+       * gesture: it may commit the message first and empty the editor a tick or
+       * two later. Measuring straight away then finds the full height still in
+       * place, so there is nothing to animate and the card snaps. Instead the
+       * pin is held and the editor is watched until it is actually empty; only
+       * then does the single collapse animation start. A timeout releases the
+       * pin so a blocked send can never strand it.
+       */
+      function collapseComposer(panel) {
+        if (composerPin === null) return
+        const port = composerPin
+        const from = composerPinHeight
+        // Measure the natural height with the pin lifted, restore it in the same
+        // task (no frame is painted unclipped).
+        port.style.removeProperty('height')
+        const natural = port.getBoundingClientRect().height
+        if (natural > 1 && from > natural + 1) {
+          port.style.height = `${from.toFixed(2)}px`
+          PERF.trace('composer.collapse', `from=${from.toFixed(1)} natural=${natural.toFixed(1)}`)
+          const animation = safeAnimate(port,
+            [{ height: `${from.toFixed(2)}px` }, { height: `${natural.toFixed(2)}px` }],
+            { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+          )
+          if (animation === null) {
+            PERF.trace('composer.collapse.skip', 'animation refused')
+            releaseComposerPin()
+            return
+          }
+          heightAnim = animation
+          let settled = false
+          const finish = () => {
+            if (settled) return
+            settled = true
+            if (heightAnim !== animation) return
+            heightAnim = null
+            releaseComposerPin()
+            lastHeight = panel.getBoundingClientRect().height
+            try { animation.cancel() } catch { /* already settled */ }
+          }
+          animation.onfinish = finish
+          animation.oncancel = finish
+          return
+        }
+        // Still full: hold the pin and wait for the host to empty the editor.
+        port.style.height = `${from.toFixed(2)}px`
+        PERF.trace('composer.collapse.defer', `from=${from.toFixed(1)} natural=${natural.toFixed(1)}`)
+        watchDraftEmpty(panel)
+      }
+
+      function watchDraftEmpty(panel) {
+        stopDraftWatch()
+        if (typeof MutationObserver !== 'function') {
+          releaseComposerPin()
+          return
+        }
+        draftWatch = new MutationObserver(() => {
+          if (composerPin === null) { stopDraftWatch(); return }
+          const editor = panel.querySelector('[contenteditable="true"]')
+          if (editor !== null && (editor.textContent ?? '').trim() !== '') return
+          PERF.trace('composer.draft-empty', '')
+          stopDraftWatch()
+          collapseComposer(panel)
+        })
+        draftWatch.observe(panel, { childList: true, subtree: true, characterData: true })
+        draftWatchTimer = window.setTimeout(() => {
+          PERF.trace('composer.watch-timeout', '')
+          stopDraftWatch()
+          releaseComposerPin()
+        }, 800)
+      }
+
+      function stopDraftWatch() {
+        if (draftWatch !== null) { draftWatch.disconnect(); draftWatch = null }
+        if (draftWatchTimer !== 0) { clearTimeout(draftWatchTimer); draftWatchTimer = 0 }
+      }
+
+      function easeCardHeight() {
+        PERF.frame('card:ease')
+        const easeDone = PERF.mark('card:ease')
+        try {
+        const panel = card()
+        if (panel === null || off()) return
+        // A send owns the scrollport until its collapse settles.
+        if (composerPin !== null || heightAnim !== null) { PERF.trace('composer.ease.skip', 'busy'); return }
+        const to = panel.getBoundingClientRect().height
+        const from = lastHeight
+        lastHeight = to
+        if (Math.abs(to - from) < 2) return
+        // Growth only. A shrink is already painted by the host, so animating it
+        // would have to re-expand the card for the first frame first.
+        if (to < from - 1) { PERF.trace('composer.ease.skip', `shrink ${from.toFixed(0)}->${to.toFixed(0)}`); return }
+        // Grow/shrink only the draft's scrollport so the toolbar under it is
+        // never clipped; the card follows naturally and nothing below jumps.
+        const target = PERF.time('card:ease:scrollport', () => draftScrollport(panel))
+        PERF.read('card:ease:natural')
+        const natural = target.getBoundingClientRect().height
+        // The layout already reached the final size when the observer fires:
+        // start one delta away from it and animate back to the natural height.
+        const begin = Math.max(24, natural - (to - from))
+        PERF.trace('composer.ease', from.toFixed(0) + '->' + to.toFixed(0) + ' begin=' + begin.toFixed(0))
+        heightAnim = safeAnimate(target,
+          [{ height: `${begin}px` }, { height: `${natural}px` }],
+          { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+        )
+        if (heightAnim === null) return
+        const animation = heightAnim
+        let settle = 0
+        const finish = () => {
+          if (heightAnim !== animation) return
+          heightAnim = null
+          target.style.removeProperty('height')
+          lastHeight = panel.getBoundingClientRect().height
+          try { animation.cancel() } catch { /* settled */ }
+          // One deferred pass: a draft change that landed while this animation
+          // was running (the usual send) converges here instead of waiting for
+          // the next unrelated resize.
+          settle = requestAnimationFrame(() => {
+            settle = 0
+            if (heightAnim === null) easeCardHeight()
+          })
+        }
+        animation.onfinish = finish
+        animation.oncancel = () => {
+          // Identity check: a superseded animation must not clear the newer
+          // one, and the inline height it pinned must not strand.
+          if (settle !== 0) { cancelAnimationFrame(settle); settle = 0 }
+          if (heightAnim !== animation) return
+          heightAnim = null
+          target.style.removeProperty('height')
+        }
+        } finally { easeDone() }
+      }
+
+      function onInput(event) {
+        if (event.type !== 'keydown') return
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const panel = card()
+        if (panel === null || !panel.contains(target)) return
+        if (event.key !== 'Enter') {
+          syncDraftScroll()
+          return
+        }
+        bindCard()
+        if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
+        // Sampling window: the whole turn, from this gesture until the reply ends.
+        PERF.openTurn()
+        turnOpen = true
+        turnIdleTicks = 0
+        const done = PERF.mark('enter:keydown')
+        try { fadeText(event) } finally { done() }
+      }
+
+      /** Paste, drag-drop and IME edits reach the draft without a keydown. */
+      function onDraftInput(event) {
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const panel = card()
+        if (panel === null || !panel.contains(target)) return
+        syncDraftScroll()
+      }
+
+      function onClick(event) {
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const button = target.closest('[data-composer-card] button[aria-label]')
+        if (button === null) return
+        const label = button.getAttribute('aria-label') ?? ''
+        if (/stop|停止|暂停/i.test(label)) return
+        if (/设置|settings|反馈|feedback/i.test(label)) return
+        // The card may have been remounted (session switch, approval swap)
+        // since the last keystroke; rebind before the gesture uses it.
+        bindCard()
+        if (!/send|发送|queue|steer|排队|引导/i.test(label)) return
+        PERF.openTurn()
+        turnOpen = true
+        turnIdleTicks = 0
+        const done = PERF.mark('enter:click')
+        try { fadeText(event) } finally { done() }
+      }
+
+      let scrollEl = null
+      let atBottom = true
+
+      /**
+       * A wheel or touch means the reader is taking over: release the send
+       * bridge hold immediately and let the gesture win. With the row stage
+       * there is no scroll animation left to cancel.
+       */
+      function releaseReveal() {
+        if (bridge !== null) finishBridge(false)
+      }
+
+      function detachScroller() {
+        if (scrollEl === null) return
+        scrollEl.removeEventListener('scroll', trackScroll)
+        scrollEl.removeEventListener('wheel', releaseReveal)
+        scrollEl.removeEventListener('touchstart', releaseReveal)
+        scrollEl = null
+      }
+
+      function attachScroller(element) {
+        detachScroller()
+        scrollEl = element
+        if (element === null) return
+        atBottom = element.scrollTop + element.clientHeight >= element.scrollHeight - 8
+        element.addEventListener('scroll', trackScroll, { passive: true })
+        element.addEventListener('wheel', releaseReveal, { passive: true })
+        element.addEventListener('touchstart', releaseReveal, { passive: true })
+      }
+
+      function trackScroll() {
+        if (scrollEl === null) return
+        // Event-driven bridge pin. A per-frame rAF used to read scrollTop, and
+        // reading it forces a layout — on a long transcript that is ~30ms per
+        // frame. Reacting to the app's own scroll event costs nothing when
+        // nobody scrolls.
+        if (bridge !== null && bridge.pinned && bridge.drop > 0.5
+          && scrollEl.scrollTop !== bridge.anchor) {
+          scrollEl.scrollTop = bridge.anchor
+          return
+        }
+        // Conversation surface remounted under us: rebind instead of letting
+        // the stage manager go silently blind on a detached scroller.
+        if (boundFlowEl !== null && !boundFlowEl.isConnected) {
+          bindFlow()
+          return
+        }
+        atBottom = scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 8
+        // Release a bridge residual only once the reader is off the floor, so
+        // the shrink it causes can never clamp the viewport.
+        if (releaseResidual !== null) {
+          if (!releaseResidual.isConnected) {
+            releaseResidual = null
+          } else if (!atBottom) {
+            releaseResidual.remove()
+            releaseResidual = null
+          }
+        }
+      }
+
+      function scroller() {
+        return resolveConversationScroller()
+      }
+
+      function bindFlow() {
+        flowFrame = 0
+        const flow = document.querySelector('[data-slot="conversation.chat.flow"]')
+        if (flow === null) {
+          if (flowTries++ < 300) flowFrame = requestAnimationFrame(bindFlow)
+          return
+        }
+        if (flow === boundFlowEl && flowObserver !== null
+          && (scrollEl === null || scrollEl.isConnected)) return
+        const nextScroller = scroller()
+        if (nextScroller === null) {
+          if (flowTries++ < 300) flowFrame = requestAnimationFrame(bindFlow)
+          return
+        }
+        flowTries = 0
+        boundFlowEl = flow
+        attachScroller(nextScroller)
+        if (flowObserver !== null) flowObserver.disconnect()
+        flowObserver = new MutationObserver(records => {
+          PERF.frame('flow:mutate')
+          PERF.count('flow:mutate', records.length)
+          if (stage.items.size > 0) {
+            for (const record of records) {
+              const node = record.target
+              const host = node === null ? null
+                : (node.nodeType === 1 ? node : node.parentElement)
+              const staged = host === null ? null : host.closest('[data-dsm-staged]')
+              if (staged !== null) stage.dirty.add(staged)
+            }
+          }
+          const flowDone = PERF.mark('flow:mutate')
+          try {
+          // Phase 2 of the send bridge: the new user row just landed. It is
+          // geometry, not an animation, so it runs before the motion guard,
+          // and the bridge owns this insertion's scroll work.
+          let bridgeOwnsReveal = false
+          if (bridge !== null) {
+            outer: for (const record of records) {
+              for (const node of record.addedNodes) {
+                if (node.nodeType !== 1 || !(node instanceof Element)) continue
+                // The host may insert the row directly or inside a wrapper, so
+                // match the node and its descendants — missing this would leave
+                // the bridge holding until its timeout and then snapping.
+                const row = node.matches('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')
+                  ? node
+                  : node.querySelector('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')
+                if (row === null) continue
+                const style = getComputedStyle(row)
+                bridgeOwnsReveal = landBridge(row, row.getBoundingClientRect().height
+                  + (Number.parseFloat(style.marginTop) || 0)
+                  + (Number.parseFloat(style.marginBottom) || 0))
+                break outer
+              }
+            }
+          }
+          if (off()) return
+          if (boundFlowEl !== null && !boundFlowEl.isConnected) {
+            bindFlow()
+            return
+          }
+          for (const record of records) {
+            // Only tail appends are new conversation content; paging older
+            // history prepends into the flow and must never be staged.
+            const tailAppend = record.nextSibling === null
+            for (const node of record.addedNodes) {
+              if (node.nodeType !== 1 || !(node instanceof Element)) continue
+              if (node.hasAttribute('hidden')) continue
+              // Mark before the first paint after insertion; only these get the
+              // directional entrance, so remounts and history never replay it.
+              const items = node.matches('[data-chat-flow-kind]')
+                ? [node]
+                : Array.from(node.querySelectorAll('[data-chat-flow-kind]'))
+              for (const item of items) {
+                if (enteredRows.has(item)) continue
+                if (item.hasAttribute('data-dsm-first-token')) continue
+                enteredRows.add(item)
+                // JS entrance instead of a CSS keyframe: the engine owns the
+                // animation, carries the start state inside it, and leaves no
+                // fill or marker behind for React to inherit on reuse.
+                const kind = item.getAttribute('data-chat-flow-kind') ?? ''
+                const fromRight = /user|steering/.test(kind)
+                rowMotion.enter(item, {
+                  translate: fromRight ? '6px 8px' : '-6px 8px',
+                  scale: 0.985,
+                }, {
+                  duration: 220 * motionScale(),
+                  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                  fill: 'none',
+                })
+              }
+              PERF.trace('dom.add', node.tagName.toLowerCase()
+                + (node.getAttribute('data-chat-flow-kind') ? ':' + node.getAttribute('data-chat-flow-kind') : ''))
+              // Rows arriving inside an expanded process group keep the host
+              // behaviour: the group already animates its own height.
+              if (node.closest('[data-step-process-content]') !== null) continue
+              // The live window already separates new content from history:
+              // paging older history and session loads never pass turnActive().
+              // Requiring a tail append here dropped the user row whenever the
+              // host inserted it before an existing element (which is the
+              // usual commit order) — that is why the bubble never played.
+              if (!tailAppend && !turnActive()) continue
+              // Whatever was added plays: a whole row, a tool block inside a
+              // process group, an injected context row. The outermost element
+              // wins, so nothing is clipped twice.
+              if (node.parentElement !== null
+                && node.parentElement.closest('[data-dsm-staged]') !== null) continue
+              queueStage(node)
+            }
+          }
+          } finally { flowDone() }
+        })
+        flowObserver.observe(scrollEl ?? flow, { childList: true, subtree: true })
+      }
+
+      let resize = null
+      let cardEl = null
+      let frame = 0
+      let cardFrame = 0
+      let cardTries = 0
+      /** The draft scroll viewport of the current card (cached per card). */
+      let draftViewport = null
+
+      /** Resolve (and cache) the draft's scroll viewport; the card as fallback. */
+      function draftScrollport(panel) {
+        if (draftViewport !== null && draftViewport.isConnected && panel.contains(draftViewport)) return draftViewport
+        const editor = panel.querySelector('[contenteditable="true"]')
+        let host = editor === null ? null : editor.parentElement
+        while (host !== null && host !== panel) {
+          if (/(auto|scroll|overlay)/.test(getComputedStyle(host).overflowY)) break
+          host = host.parentElement
+        }
+        draftViewport = host !== null && host !== panel ? host : null
+        return draftViewport === null ? panel : draftViewport
+      }
+
+      /**
+       * The draft scrollbar is invisible until the text actually overflows the
+       * height cap; from then on it is shown. Only two layout numbers are read
+       * and the ancestor walk happens once per card, so this is cheap enough to
+       * run from the keyboard path.
+       */
+      /**
+       * Scrollbar state for the draft, throttled.
+       *
+       * The editor fires `input` for far more than keystrokes (selection moves,
+       * composition updates, autosave touches): a full turn measured 816 calls,
+       * and one of them cost 23ms because it forced a layout. At most one sync
+       * per 120ms, with one trailing pass so the final state is never missed.
+       */
+      function syncDraftScroll() {
+        const now = performance.now()
+        if (now - draftSyncedAt >= 120) {
+          draftSyncedAt = now
+          if (draftSyncTimer !== 0) { clearTimeout(draftSyncTimer); draftSyncTimer = 0 }
+          syncDraftScrollNow()
+          return
+        }
+        if (draftSyncTimer !== 0) return
+        draftSyncTimer = window.setTimeout(() => {
+          draftSyncTimer = 0
+          draftSyncedAt = performance.now()
+          syncDraftScrollNow()
+        }, 120)
+      }
+
+      function syncDraftScrollNow() {
+        if (!PERF.on) return syncDraftScrollInner()
+        return PERF.time('draft:scrollbar', syncDraftScrollInner)
+      }
+
+      function syncDraftScrollInner() {
+        const panel = card()
+        if (panel === null) return
+        // Never toggle while the card is animating: the viewport height is a
+        // moving target there, so the bar would appear and vanish on every
+        // frame of a newline animation.
+        if (heightAnim !== null) return
+        const viewport = draftScrollport(panel)
+        if (viewport === panel) return
+        // Hysteresis: show only once the draft really overflows, hide only when
+        // it fits again. A one-pixel wobble at the cap must not repaint a bar.
+        const overflow = viewport.scrollHeight - viewport.clientHeight
+        const shown = panel.hasAttribute('data-dsm-draft-scrolls')
+        const next = shown ? overflow > 0 : overflow > 4
+        if (next === shown) return
+        if (next) panel.setAttribute('data-dsm-draft-scrolls', '')
+        else panel.removeAttribute('data-dsm-draft-scrolls')
+      }
+
+      function bindCard() {
+        const next = card()
+        if (next === null) {
+          // Capped retry: a view without a composer must not poll forever.
+          // Enter/click handlers re-enter bindCard(), resetting the path.
+          if (cardTries++ < 300 && cardFrame === 0) {
+            cardFrame = requestAnimationFrame(() => { cardFrame = 0; bindCard() })
+          }
+          return
+        }
+        cardTries = 0
+        if (next === cardEl) return
+        if (resize !== null) resize.disconnect()
+        cardEl = next
+        lastHeight = next.getBoundingClientRect().height
+        resize = new ResizeObserver(() => {
+          PERF.frame('ro:card')
+          const roDone = PERF.mark('ro:card')
+          try {
+          if (!next.isConnected) {
+            if (cardEl === next) cardEl = null
+            bindCard()
+            return
+          }
+          // Runs before any early return: the bridge must see every height the
+          // card loses during the collapse, including frames where a height
+          // animation already owns the element.
+          PERF.trace('card.ro', next.getBoundingClientRect().height.toFixed(0) + 'px')
+          trackBridge()
+          // The scrollbar state is driven by input events and by the end of a
+          // height animation; syncing it here ran ~270 times a second.
+          if (heightAnim !== null || frame !== 0) return
+          frame = requestAnimationFrame(() => {
+            frame = 0
+            if (heightAnim === null) easeCardHeight()
+          })
+          } finally { roDone() }
+        })
+        resize.observe(next)
+      }
+
+      let buttonObserver = null
+      let boundButtonPanel = null
+      let buttonFrame = 0
+      let buttonTries = 0
+      function bindButtons() {
+        const panel = card()
+        if (panel === null) {
+          if (buttonTries++ < 300 && buttonFrame === 0) {
+            buttonFrame = requestAnimationFrame(() => { buttonFrame = 0; bindButtons() })
+          }
+          return
+        }
+        buttonTries = 0
+        if (panel === boundButtonPanel && buttonObserver !== null) return
+        if (buttonObserver !== null) buttonObserver.disconnect()
+        boundButtonPanel = panel
+        buttonObserver = new MutationObserver(() => {
+          if (!panel.isConnected) {
+            buttonObserver.disconnect()
+            boundButtonPanel = null
+            bindButtons()
+            return
+          }
+          if (off()) return
+          if (!hasAnimate()) return
+          for (const button of panel.querySelectorAll('button[aria-label]')) {
+            const label = button.getAttribute('aria-label') ?? ''
+            if (!/send|发送|stop|停止|暂停/i.test(label)) continue
+            if (button.dataset.dsmCta === label) continue
+            button.dataset.dsmCta = label
+            safeAnimate(button,
+              [{ opacity: 0, scale: 0.92 }, { opacity: 1, scale: 1 }],
+              { duration: 190, easing: 'cubic-bezier(0.34, 1.32, 0.64, 1)' },
+            )
+          }
+        })
+        buttonObserver.observe(panel, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['aria-label'],
+        })
+      }
+
+      const unsubscribeSession = sessionSignal.subscribe(() => {
+        // The queue and the pin belong to the transcript that just went away.
+        if (stage.queueFrame !== 0) { cancelAnimationFrame(stage.queueFrame); stage.queueFrame = 0 }
+        stage.queued.clear()
+        stage.dirty.clear()
+        stage.retries = 0
+        stageClearAll()
+        releaseComposerPin()
+        pendingBridge = null
+        finishBridge(false)
+      })
+
+      // A low-frequency probe keeps the controller attached: the conversation
+      // panel can be replaced wholesale (session switch, view change) after the
+      // capped first bind, and without this the reveal and the bridge would go
+      // quietly dead for the rest of the session.
+      let watch = 0
+      document.addEventListener('keydown', onInput, true)
+      document.addEventListener('input', onDraftInput, true)
+      document.addEventListener('click', onClick, true)
+      bindFlow()
+      bindButtons()
+      bindCard()
+      watch = window.setInterval(() => {
+        if (document.hidden) return
+        const staleFlow = boundFlowEl === null || !boundFlowEl.isConnected
+        const staleScroller = scrollEl === null || !scrollEl.isConnected
+        if (staleFlow || staleScroller) bindFlow()
+        if (cardEl === null || !cardEl.isConnected) bindCard()
+        if (turnOpen) {
+          const busy = document.querySelector('[data-streaming], [data-chat-running], [data-holding]') !== null
+          if (busy) turnIdleTicks = 0
+          else if (++turnIdleTicks >= 2) { turnOpen = false; turnIdleTicks = 0; PERF.closeTurn() }
+        }
+      }, 1000)
+      return () => {
+        unsubscribeSession()
+        if (draftSyncTimer !== 0) { clearTimeout(draftSyncTimer); draftSyncTimer = 0 }
+        if (watch !== 0) clearInterval(watch)
+        document.removeEventListener('keydown', onInput, true)
+        document.removeEventListener('input', onDraftInput, true)
+        document.removeEventListener('click', onClick, true)
+        if (flowObserver !== null) flowObserver.disconnect()
+        if (buttonObserver !== null) buttonObserver.disconnect()
+        if (resize !== null) resize.disconnect()
+        detachScroller()
+        if (flowFrame !== 0) cancelAnimationFrame(flowFrame)
+        if (cardFrame !== 0) cancelAnimationFrame(cardFrame)
+        if (buttonFrame !== 0) cancelAnimationFrame(buttonFrame)
+        if (frame !== 0) cancelAnimationFrame(frame)
+        if (heightAnim !== null) {
+          try { heightAnim.cancel() } catch { /* settled */ }
+          heightAnim = null
+        }
+        // Abort any in-flight send: restores the editor and cancels the
+        // tracking frame. Nothing else is pinned, so there is no latch to
+        // release and no inline height to clear.
+        if (sendCleanup !== null) sendCleanup()
+        rowMotion.dispose()
+        if (stage.queueFrame !== 0) { cancelAnimationFrame(stage.queueFrame); stage.queueFrame = 0 }
+        stage.queued.clear()
+        stage.dirty.clear()
+        releaseComposerPin()
+        stageClearAll()
+        clearBridge()
+        if (releaseResidual !== null) {
+          releaseResidual.remove()
+          releaseResidual = null
+        }
+        delete document.documentElement.dataset.dsmSendHold
+        document.querySelectorAll('[data-dsm-send-overlay]').forEach(node => node.remove())
+        const editor = document.querySelector('[data-composer-card] [contenteditable="true"]')
+        if (editor !== null) editor.style.removeProperty('visibility')
+      }
+    }
+
+    /* ================================================================== *
+     * § 8 · Streaming output
+     * The paragraph catch-up manager and the first-token hint.
+     * ================================================================== */
+
+    /**
+     * While a just-sent turn has no first token yet, show one status row inside
+     * the innermost process container (falling back to the flow) so the reader
+     * gets feedback. Removed as soon as streaming content exists.
+     * @returns disposer removing listeners, timers and the row.
+     */
+    function installFirstTokenHint() {
+      if (typeof document === 'undefined' || typeof MutationObserver !== 'function') {
+        return () => {}
+      }
+      let waiting = false
+      let row = null
+      let poll = 0
+      let timeout = 0
+      let observer = null
+
+      document.querySelectorAll('[data-dsm-first-token]').forEach(node => node.remove())
+
+      function finish() {
+        waiting = false
+        if (poll !== 0) { clearInterval(poll); poll = 0 }
+        if (timeout !== 0) { clearTimeout(timeout); timeout = 0 }
+        if (observer !== null) { observer.disconnect(); observer = null }
+        if (row !== null) { row.remove(); row = null }
+      }
+
+      function started() {
+        return document.querySelector('[data-chat-flow-kind="assistant-step"] [data-streaming]') !== null
+          || document.querySelector('[data-streaming] p, [data-streaming] li') !== null
+      }
+
+      // A context-injection row is the first Chat node a turn can render
+      // before any token. Once it exists after the newest user message, the
+      // turn has visibly begun, so the placeholder must go — this is the
+      // primary signal the reader expects, not a fallback.
+      // The hint row itself is skipped, and only siblings AFTER the newest
+      // user/steering row are inspected so earlier turns' context rows (which
+      // legitimately sit after the previous user message) never suppress it.
+      function injected() {
+        const users = document.querySelectorAll('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')
+        const lastUser = users[users.length - 1]
+        if (lastUser === undefined) return false
+        for (let node = lastUser.nextElementSibling; node !== null; node = node.nextElementSibling) {
+          if (node.hasAttribute('data-dsm-first-token')) continue
+          if (node.matches('[data-chat-flow-kind="context"]')) return true
+          if (node.querySelector('[data-chat-flow-kind="context"]') !== null) return true
+        }
+        return false
+      }
+
+      // An analysis/safety/prompt-injection status means the turn is doing
+      // something else first; the first-token placeholder must not claim it.
+      function blocked() {
+        const nodes = document.querySelectorAll('[role="status"], [aria-live]')
+        for (const node of nodes) {
+          if (node.hasAttribute('data-dsm-first-token')) continue
+          const text = (node.textContent ?? '').trim()
+          if (text === '') continue
+          if (/分析|审查|审核|安全|注入|injection|analysis|moderat|policy|safety/i.test(text)) return true
+        }
+        return false
+      }
+
+      function ensure() {
+        PERF.frame('hint')
+        if (!waiting) return
+        const flowRoot = document.querySelector('[data-slot="conversation.chat.flow"]')
+        const hintDone = PERF.mark('hint:ensure')
+        try {
+        if (started() || injected() || blocked()) { finish(); return }
+        if (row === null) {
+          row = document.createElement('div')
+          row.setAttribute('data-dsm-first-token', '')
+          row.setAttribute('role', 'status')
+          row.textContent = '正在等待首字'
+        }
+        // The hint belongs at the start of the next request: right after the
+        // newest user/steering row, never above it.
+        const scope = flowRoot === null ? document : flowRoot
+        const users = scope.querySelectorAll('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')
+        const lastUser = users[users.length - 1]
+        if (lastUser !== undefined) {
+          if (row.parentElement !== lastUser.parentElement || row.previousElementSibling !== lastUser) {
+            lastUser.after(row)
+          }
+          return
+        }
+        if (!row.isConnected) {
+          const flows = document.querySelectorAll('[data-chat-flow]')
+          const target = flows[flows.length - 1] ?? document.querySelector('[data-slot="conversation.chat.flow"]')
+          if (target !== null) target.append(row)
+        }
+        } finally { hintDone() }
+      }
+
+      function begin() {
+        if (waiting) return
+        // A row left behind by a previous request would sit between the last
+        // answer and the new user message and collapse the turn gap.
+        document.querySelectorAll('[data-dsm-first-token]').forEach(node => node.remove())
+        row = null
+        if (blocked()) return
+        waiting = true
+        ensure()
+        poll = window.setInterval(ensure, 200)
+        timeout = window.setTimeout(finish, 90000)
+        const flow = document.querySelector('[data-slot="conversation.chat.flow"]')
+        if (flow !== null) {
+          observer = new MutationObserver(() => {
+            PERF.count('hint:mutate')
+            if (started()) finish()
+            else ensure()
+          })
+          observer.observe(flow, { childList: true, subtree: true })
+        }
+      }
+
+      function onClick(event) {
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const button = target.closest('[data-composer-card] button[aria-label]')
+        if (button === null) return
+        const label = button.getAttribute('aria-label') ?? ''
+        if (/stop|停止|暂停/i.test(label)) return
+        if (/send|发送|queue|steer|排队|引导|submit|提交/i.test(label)) begin()
+      }
+
+      function onKey(event) {
+        if (event.key !== 'Enter' || event.shiftKey) return
+        // An IME confirm or a bare Enter must not claim the turn.
+        if (event.isComposing || event.keyCode === 229) return
+        const target = event.target
+        if (!(target instanceof Element) || target.closest('[data-composer-card]') === null) return
+        const editor = target.closest('[contenteditable="true"]')
+        if (editor !== null && (editor.textContent ?? '').trim() === '') return
+        begin()
+      }
+
+      document.addEventListener('click', onClick, true)
+      document.addEventListener('keydown', onKey, true)
+      return () => {
+        document.removeEventListener('click', onClick, true)
+        document.removeEventListener('keydown', onKey, true)
+        finish()
+      }
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Streaming paragraph reveal — the "total manager".
+     *
+     * A paragraph that gains a wrapped line reflows in a single frame, so the
+     * new line lands while the reader is still reading the previous one. One
+     * manager owns every block that is still being written and chases its
+     * real height instead of letting it jump.
+     *
+     * Model (per tracked block):
+     *   total    — the block's natural layout height (measured unclipped)
+     *   revealed — how much of that height is currently laid out / shown
+     *   pending  — total − revealed, the height not shown yet
+     *
+     * The block's inline `height` is pinned to `revealed`, so the transcript
+     * genuinely grows a few pixels per frame: the flow outputs downward, the
+     * scrollbar follows, and the host's own tail-follow lands on the same
+     * floor as this manager — no clipping tricks, therefore no dead space
+     * under a half-revealed paragraph.
+     *
+     * Reveal law, per frame:
+     *   step = pending × (1 − exp(−dt / TAU))
+     * A big backlog advances fast; a nearly caught-up block creeps in slowly.
+     * Two guards guarantee the animation finishes:
+     *   - MIN_RATE is a per-frame floor, so the curve can never stall short
+     *     of its target, and SNAP_PX folds the last sub-pixel away.
+     *   - A block that stopped streaming drains at FINAL_RATE, so a finished
+     *     paragraph closes out instead of trailing the model forever.
+     *
+     * Scrolling: while the reader is following, the floor is re-pinned every
+     * frame (the growth is already smooth, so this reads as the text pushing
+     * the viewport). A reader who has scrolled away is never yanked: their
+     * viewport is left exactly where it is and the content grows below it.
+     *
+     * Teardown: an entry is dropped as soon as its element is disconnected, it
+     * no longer sits inside `[data-streaming]`, and it has finished revealing.
+     * That releases the block's inline height and the shared observer with it,
+     * so a long session accumulates no listeners.
+     * ------------------------------------------------------------------ */
+    function installStreamingReveal() {
+      if (
+        typeof document === 'undefined'
+        || typeof MutationObserver !== 'function'
+        || typeof requestAnimationFrame !== 'function'
+        || typeof getComputedStyle !== 'function'
+      ) {
+        return () => {}
+      }
+      const reduce = reducedMotionQuery()
+      const BLOCKS = 'p, li, h1, h2, h3, h4, h5, h6'
+      /** Time constant of the catch-up curve; shorter = snappier. */
+      const TAU_MS = 110
+      /** Per-frame floor so a tiny backlog still closes. */
+      const MIN_RATE = 0.12
+      /** A block that stopped streaming drains at this rate. */
+      const FINAL_RATE = 0.5
+      /** Below this many pixels the block counts as fully revealed. */
+      const SNAP_PX = 0.4
+      /** Past this distance the reader is considered to have left the tail. */
+      const FOLLOW_AWAY = 120
+      /** Within this distance they are following again. */
+      const FOLLOW_BACK = 24
+      /** Frames an idle entry may survive as a safety net (≈10s at 60fps). */
+      const IDLE_TTL = 600
+
+      let root = null
+      let observer = null
+      let scroller = null
+      let probe = 0
+      let frame = 0
+      let lastTs = 0
+      /** Time accumulated for the throttled reveal pass. */
+      let pendingDt = 0
+      let lastPinTop = -1
+      let follow = true
+      // Height only changes when the DOM mutates, so a pass re-discovers and
+      // re-measures only after a mutation instead of forcing a layout every
+      // frame.
+      let dirty = true
+      /** @type {Map<Element, { revealed: number, total: number, idle: number }>} */
+      const blocks = new Map()
+
+      const off = () => motionOff() || chatOff() || isReduced(reduce)
+      /** Streaming state of the whole map, resolved once per frame. */
+      let rootStreaming = false
+
+      /* --- measurement -------------------------------------------------- */
+
+      function resolveScroller() {
+        if (scroller !== null && scroller.isConnected) return scroller
+        scroller = resolveConversationScroller()
+        return scroller
+      }
+
+      function floorOf(element) {
+        return element.scrollHeight - element.clientHeight
+      }
+
+      /**
+       * Natural height of the block. `scrollHeight` reports the full content
+       * height even while our inline height clamps the box, so the catch-up
+       * target is read without removing and re-adding the clamp every frame
+       * (that would force two layouts per block per frame).
+       */
+      /**
+       * Natural height of a clamped block, read WITHOUT lifting the clamp.
+       *
+       * Lifting it for the measurement forced a layout in which the transcript
+       * was briefly taller than what is on screen; anything that read the floor
+       * in that window (the host's tail follow, our own pin) scrolled up, and
+       * restoring the clamp pulled the view back — the up-then-back jitter seen
+       * when a new line wraps. With `overflow: hidden` the scrollHeight of the
+       * clamped box is the content height, so a single read answers without
+       * ever exposing a taller layout.
+       */
+      function measure(element) {
+        PERF.read('stream:measure')
+        return Math.max(element.scrollHeight, element.getBoundingClientRect().height)
+      }
+
+      function applyReveal(element, revealed, total) {
+        if (revealed >= total - SNAP_PX) {
+          element.style.removeProperty('height')
+          element.style.removeProperty('overflow')
+          return
+        }
+        // `hidden`, not `clip`: scrollHeight must report the laid-out content so
+        // the target can be read without lifting the clamp (see measure).
+        element.style.overflow = 'hidden'
+        const next = `${Math.max(0, revealed).toFixed(2)}px`
+        // Re-writing an identical height still invalidates style; skip it.
+        if (element.style.getPropertyValue('height') !== next) element.style.height = next
+      }
+
+      function releaseBlock(element) {
+        element.style.removeProperty('height')
+        element.style.removeProperty('overflow')
+      }
+
+      /* --- bookkeeping --------------------------------------------------- */
+
+      function collect() {
+        if (root === null) return
+        if (dirty) {
+          dirty = false
+          discover()
+        }
+        prune()
+      }
+
+      /** Re-read the tracked blocks after a mutation (the only costly pass). */
+      function discover() {
+        if (!PARAGRAPH_REVEAL) return
+        // Collect first, then measure only what can still change.
+        //
+        // Re-measuring every paragraph on every mutation batch forced one
+        // layout per block per batch, and a block that had already finished
+        // revealing was re-measured forever just because text was appended
+        // somewhere further down the answer — that is the wobble felt when a
+        // running answer grows. A block is settled for good as soon as another
+        // block follows it; only the tail block stays managed.
+        const list = []
+        for (const element of root.querySelectorAll(BLOCKS)) {
+          // Only leaves are tracked: an ancestor (li > p, a wrapper around
+          // paragraphs) measures its own children, and a child that is being
+          // clamped makes the parent's height a function of the child's
+          // reveal — a measurement feedback loop that also lets the parent's
+          // clip swallow what the child just revealed.
+          if (element.querySelector(BLOCKS) !== null) continue
+          // A row that is still playing its own height entrance owns its
+          // content: clipping the text as well would double-clip it.
+          if (element.closest('[data-dsm-staged]') !== null) continue
+          if (blocks.get(element)?.settled === true) continue
+          list.push(element)
+        }
+        const tail = list.length - 1
+        for (let index = 0; index < list.length; index += 1) {
+          const element = list[index]
+          const state = blocks.get(element)
+          const total = measure(element)
+          if (total <= 0) {
+            if (state !== undefined) {
+              releaseBlock(element)
+              blocks.delete(element)
+            }
+            continue
+          }
+          if (state === undefined) {
+            // A block is born at its first rendered height, not at zero: the
+            // host follows the tail on every content resize, so clamping a
+            // fresh paragraph back to 0 would scroll it up and then drag it
+            // down again — a visible bounce per paragraph. Growth after that
+            // first frame is what animates, which is the part the reader
+            // actually watches.
+            blocks.set(element, { revealed: total, total, idle: 0, settled: false })
+            continue
+          }
+          state.total = total
+          if (state.revealed > total) state.revealed = total
+          if (index < tail && state.revealed >= total - SNAP_PX) {
+            // Another block follows: this one is finished, so stop measuring it.
+            state.settled = true
+            releaseBlock(element)
+          }
+        }
+      }
+
+      /**
+       * Drop entries that are finished — the per-paragraph listener teardown.
+       * The root streaming flag is resolved once per frame, so this never walks
+       * the ancestor chain per block. The idle counter is a safety net for a
+       * host that leaves data-streaming mounted: without it those entries and
+       * their inline heights would accumulate for the rest of the session.
+       */
+      function prune() {
+        for (const [element, state] of blocks) {
+          const gone = !element.isConnected || !root.contains(element)
+          const finished = !rootStreaming && state.total - state.revealed <= SNAP_PX
+          const expired = state.idle > IDLE_TTL
+          if (!gone && !finished && !expired) continue
+          releaseBlock(element)
+          blocks.delete(element)
+        }
+      }
+
+      function advance(dt) {
+        for (const [element, state] of blocks) {
+          const pending = state.total - state.revealed
+          if (pending <= SNAP_PX) {
+            // Idle blocks stay in the map (their height may still grow) but
+            // cost nothing: no style write, no layout read.
+            state.idle += 1
+            if (state.revealed !== state.total) {
+              state.revealed = state.total
+              applyReveal(element, state.total, state.total)
+            }
+            continue
+          }
+          state.idle = 0
+          const step = rootStreaming ? revealRate(state.total, dt) : FINAL_RATE
+          state.revealed = Math.min(state.total, state.revealed + pending * step)
+          applyReveal(element, state.revealed, state.total)
+        }
+      }
+
+      function hasPending() {
+        for (const state of blocks.values()) {
+          if (state.total - state.revealed > SNAP_PX) return true
+        }
+        return false
+      }
+
+      /* --- follow -------------------------------------------------------- */
+
+      function pin() {
+        if (scroller === null || !scroller.isConnected) return
+        // Another controller is animating the viewport (row reveal, bridge
+        // hold, back-to-bottom): its write wins for the duration.
+        if (viewportHeld()) return
+        const floor = floorOf(scroller)
+        if (floor - scroller.scrollTop <= 0.5) return
+        scroller.scrollTop = floor
+        lastPinTop = scroller.scrollTop
+      }
+
+      function recomputeFollow() {
+        if (scroller === null) return
+        const away = floorOf(scroller) - scroller.scrollTop
+        if (away > FOLLOW_AWAY) follow = false
+        else if (away <= FOLLOW_BACK) follow = true
+      }
+
+      function onScroll() {
+        if (scroller === null) return
+        // Ignore the echo of our own pin by value, not by time: while streaming
+        // the floor grows every frame, so a time window would swallow every
+        // real scroll made by the reader and latch them to the tail.
+        if (Math.abs(scroller.scrollTop - lastPinTop) <= 1) return
+        lastPinTop = scroller.scrollTop
+        recomputeFollow()
+      }
+
+      /* --- frame loop ----------------------------------------------------- */
+
+      function schedule() {
+        if (!PARAGRAPH_REVEAL) return
+        if (frame !== 0) return
+        frame = requestAnimationFrame(tick)
+      }
+
+      function tick(now) {
+        frame = 0
+        PERF.frame('stream')
+        const tickDone = PERF.mark('stream:frame')
+        try {
+        if (off()) {
+          releaseAll()
+          return
+        }
+        resolveScroller()
+        rootStreaming = root !== null && root.isConnected
+          && (root.hasAttribute('data-streaming') || root.closest('[data-streaming]') !== null)
+        const dt = lastTs === 0 ? 16 : Math.min(64, Math.max(0, now - lastTs))
+        lastTs = now
+        collect()
+        // Writing a height invalidates layout, and on a long transcript the
+        // follow-up layout is the expensive part. Advancing every other frame
+        // (a 32ms budget, carried in dt so the 660ms calibration is unchanged)
+        // halves those layouts; the motion stays smooth because the step grows
+        // with the elapsed time.
+        pendingDt += dt
+        if (pendingDt >= 32 || !hasPending()) {
+          const step = pendingDt
+          pendingDt = 0
+          advance(step)
+        }
+        // Pin only while something is actually being revealed: an idle probe
+        // must never move the viewport (that would fight the row-level reveal
+        // and yank a reader who is parked at the floor for no reason).
+        if (follow && hasPending()) pin()
+        if (hasPending()) frame = requestAnimationFrame(tick)
+        else lastTs = 0
+        } finally { tickDone() }
+      }
+
+      function releaseAll() {
+        for (const element of blocks.keys()) releaseBlock(element)
+        blocks.clear()
+        lastTs = 0
+      }
+
+      /* --- binding -------------------------------------------------------- */
+
+      function detachScroller() {
+        if (scroller === null) return
+        scroller.removeEventListener('scroll', onScroll)
+      }
+
+      function bind() {
+        // Several surfaces can be streaming at once (a reasoning body and the
+        // answer). The answer is the later one in document order and is the
+        // one that holds paragraphs, so prefer the last streaming root that
+        // actually contains text blocks.
+        const candidates = document.querySelectorAll('[data-streaming]')
+        let next = null
+        for (const candidate of candidates) {
+          if (candidate.querySelector(BLOCKS) !== null) next = candidate
+        }
+        if (next === null && candidates.length > 0) next = candidates[candidates.length - 1]
+        if (next !== root) {
+          if (observer !== null) observer.disconnect()
+          observer = null
+          // Keep blocks that live in the new root: a stream that switches from
+          // a reasoning body to the answer must not snap the previous blocks
+          // back to full height while they are still revealing.
+          if (next !== null) {
+            for (const [element, state] of blocks) {
+              if (!next.contains(element)) {
+                releaseBlock(element)
+                blocks.delete(element)
+              }
+            }
+          } else {
+            releaseAll()
+          }
+          root = next
+          dirty = true
+          detachScroller()
+          scroller = null
+          if (next === null) return
+          resolveScroller()
+          if (scroller !== null) {
+            scroller.addEventListener('scroll', onScroll, { passive: true })
+            recomputeFollow()
+          }
+          observer = new MutationObserver(() => {
+            dirty = true
+            schedule()
+          })
+          observer.observe(next, { characterData: true, childList: true, subtree: true })
+        }
+        resolveScroller()
+        if (scroller !== null) {
+          recomputeFollow()
+        }
+        schedule()
+      }
+
+      let seenEpoch = sessionSignal.epoch
+      const unsubscribeSession = sessionSignal.subscribe(() => {
+        // Another transcript: drop every block from the previous one and bind
+        // again, so coming back re-attaches to the new stream surface.
+        releaseAll()
+        root = null
+        dirty = true
+        seenEpoch = sessionSignal.epoch
+      })
+      bind()
+      probe = window.setInterval(() => {
+        if (off()) {
+          releaseAll()
+          return
+        }
+        if (seenEpoch !== sessionSignal.epoch) {
+          seenEpoch = sessionSignal.epoch
+          releaseAll()
+          root = null
+          dirty = true
+        }
+        bind()
+      }, 600)
+
+      return () => {
+        unsubscribeSession()
+        clearInterval(probe)
+        if (observer !== null) observer.disconnect()
+        if (frame !== 0) {
+          cancelAnimationFrame(frame)
+          frame = 0
+        }
+        releaseAll()
+        detachScroller()
+        observer = null
+        root = null
+        scroller = null
+      }
+    }
+
+    /**
+     * Conversation switching.
+     *
+     * Watches for the transcript being replaced (another session opened, or the
+     * same session reopened) and plays the incoming content in. It also tells
+     * every other controller to drop the state it kept for the previous
+     * transcript — that is what makes the listeners feel continuous when the
+     * user comes back: the reveal re-binds, the stage queue is cleared and the
+     * composer pin is released instead of pointing at detached nodes.
+     */
+    function installSessionMotion() {
+      if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
+      let current = ''
+      let frame = 0
+
+      const reduced = () => window.matchMedia !== undefined
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches === true
+
+      /** The transcript identity: container plus its first row key. */
+      function keyOf() {
+        const content = document.querySelector('[data-conversation-content]')
+        if (content === null) return ''
+        const first = content.querySelector('[data-chat-flow-key], [data-chat-anchor-key], [data-chat-node-key]')
+        const id = first === null
+          ? ''
+          : (first.getAttribute('data-chat-flow-key')
+            ?? first.getAttribute('data-chat-anchor-key')
+            ?? first.getAttribute('data-chat-node-key')
+            ?? '')
+        return id
+      }
+
+      function check() {
+        const next = keyOf()
+        if (next === current) return
+        const first = current === ''
+        current = next
+        // The very first observation is the page load, not a switch.
+        if (first || next === '') return
+        sessionSignal.notify()
+        if (reduced() || motionScale() === 0) return
+        const content = document.querySelector('[data-conversation-content]')
+        if (content === null || !hasAnimate()) return
+        // Composited properties only: opacity and translate never force a
+        // re-layout of a transcript this large.
+        safeAnimate(content, [
+          { opacity: 0, translate: '0 10px' },
+          { opacity: 1, translate: '0 0' },
+        ], { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'none' })
+      }
+
+      frame = requestAnimationFrame(() => { frame = 0; check() })
+      const timer = window.setInterval(check, 500)
+      return () => {
+        if (timer !== 0) clearInterval(timer)
+        if (frame !== 0) cancelAnimationFrame(frame)
+      }
+    }
+
+    /* ================================================================== *
+     * § 9 · Module entry
+     * ================================================================== */
+
+    return {
+      inject: ['slots'],
+      apply(ctx) {
+        // Module evaluation prints one line; this prints only when the entry
+        // actually activates and installs every controller. If the boot
+        // manifest imported a stale revision, only the first line appears.
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.4.0 active (18 controllers)') } catch { /* console gone */ }
+        // Every controller is effect-owned and failure-isolated. Installers
+        // preflight their capabilities BEFORE attaching anything (see the
+        // invariants at the top of this file), so the catch below can only
+        // ever observe a controller that attached nothing yet.
+        const report = (name, error) => {
+          try { ctx.logger?.warn?.('[dsh-better-ui-motion] %s failed: %o', name, error) } catch { /* logger unavailable */ }
+        }
+        const guarded = (name, install) => ctx.effect(() => {
+          try {
+            const dispose = install()
+            return typeof dispose === 'function' ? dispose : () => {}
+          } catch (error) {
+            // A controller that cannot install must not take the layer down,
+            // but a silent swallow would hide real breakage (a renamed host
+            // contract, a missing API) for the whole session.
+            report(name, error)
+            return () => {}
+          }
+        }, name)
+        guarded('flow motion: conversation stylesheet', () => {
+          const head = document.head ?? document.documentElement
+          // Drop a sheet left by an earlier generation, then own this one.
+          document.getElementById(STYLE_ID)?.remove()
+          const style = document.createElement('style')
+          style.id = STYLE_ID
+          style.setAttribute('data-dsh-flow-motion', '')
+          style.textContent = CSS
+          head.append(style)
+          return () => { style.remove() }
+        })
+        guarded('flow motion: settings', installSettings)
+        guarded('flow motion: disclosure layout', installDisclosureMotion)
+        guarded('flow motion: model label', installModelLabelMotion)
+        guarded('flow motion: composer glass seat', installComposerSeat)
+        guarded('flow motion: approval morph', installApprovalMorph)
+        guarded('flow motion: header glass', installHeaderGlass)
+        guarded('flow motion: send transitions', installSendTransitions)
+        guarded('flow motion: streaming reveal', installStreamingReveal)
+        guarded('flow motion: first token hint', installFirstTokenHint)
+        guarded('flow motion: todo panel expand', installTodoPanelMotion)
+        guarded('flow motion: composer dock expand', installDockExpandMotion)
+        guarded('flow motion: scroll to bottom', installScrollToBottomMotion)
+        guarded('flow motion: overlay exits', installExitGhosts)
+        guarded('flow motion: surface entrances', installSurfaceMotion)
+        // The sampler owns a monitor rAF while enabled; it must not outlive
+        // the plugin.
+        guarded('flow motion: session switch', installSessionMotion)
+        guarded('flow motion: perf', () => () => PERF.shutdown())
+        // Effect-owned (cancellable retry + kept disposer) — never bare.
+        ctx.effect(() => {
+          let frame = 0
+          let stopped = false
+          let unregister = null
+          try {
+            unregister = registerSettingsPage(
+              ctx,
+              () => stopped,
+              id => { frame = id },
+            )
+          } catch { unregister = null }
+          return () => {
+            stopped = true
+            if (frame !== 0) cancelAnimationFrame(frame)
+            if (typeof unregister === 'function') unregister()
+          }
+        }, 'flow motion: settings page')
+      },
+    }
+  },
+})

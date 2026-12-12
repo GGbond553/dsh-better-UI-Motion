@@ -1,0 +1,32 @@
+# Local maintenance memory — deliberately not published.
+# The public repo keeps requirements and design rules in README / docs;
+# MEMORY.md is the author's private notebook (user requirements + invariants).
+MEMORY.md
+
+# Hand-built or mock previews that were never real UI renders.
+assets/preview-*.png
+
+# Scratch captures, recordings and preview harnesses kept out of the repo.
+/_shots/
+/screenshots-local/
+/preview/
+*.capture.png
+
+# Node / pnpm
+node_modules/
+.pnpm-store/
+pnpm-debug.log*
+npm-debug.log*
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+*~

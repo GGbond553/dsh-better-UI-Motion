@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "dsh-better-UI&Motion",
+    "description": "A motion layer for DeepSeek Harness: new rows grow from zero height on a 660ms calibrated curve, process groups, tool cards and the whole-turn header open and close over 340/260ms, sending lifts the draft for 280ms and collapses the composer exactly once over 200ms, and menus, dialogs, the model dropdown and every control share one easing set. The composer is also a translucent glass card whose material can be switched off. Reduced motion keeps only the static appearance; disabling the plugin restores the stock UI. Please report issues on GitHub."
+  }
+}
