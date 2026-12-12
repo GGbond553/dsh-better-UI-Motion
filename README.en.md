@@ -71,8 +71,8 @@ rate curve calibrated to **660ms of total travel**:
   one forced layout per batch. Height is written every 32ms; re-measurement is throttled to 80ms.
 - Playback is limited to an active turn (plus a 4-second tail window for files-changed and action
   rows). Loading history or paging up never replays entrances.
-- Each row also fades in over 220ms with a 6px lift (user rows from the lower right, assistant rows
-  from the upper right) and a 0.985→1 scale.
+- Each row also fades in over 220ms from 8px below (6px from the right for user rows, 6px from the
+  left for other rows) and scales from 0.985 to 1.
 
 ### 2. Disclosures that ease
 
