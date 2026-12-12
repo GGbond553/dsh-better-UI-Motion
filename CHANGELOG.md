@@ -12,7 +12,7 @@
 ### 新增
 
 - 双语 README（中文为主、英文副页）与完整的动效说明、调参表、降级说明。
-- 独立的 `CHANGELOG.md`；`MEMORY.md` 只保留需求与实现规则，不再发布。
+- 独立的 `CHANGELOG.md`；本地维护笔记只保留需求与实现规则，不随仓库发布。
 - 插件市场收录素材：`package.json` 补齐 `repository` / `homepage` / `bugs` /
   `keywords` / `license` / `icon`，新增 `screenshots.json` 约定位置。
 - 版本号统一为 1.4.0（`package.json` 与客户端启动日志两处）。
