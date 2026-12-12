@@ -1607,7 +1607,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let unregisterLocale = null
       // Dynamic access, not a hard inject: an older host without the locale
       // service still loads the plugin and keeps the Chinese fallback.
-      const locale = typeof ctx.get === 'function' ? ctx.get('locale') : ctx.locale
+      let locale = null
+      try { locale = typeof ctx.get === 'function' ? ctx.get('locale') : ctx.locale } catch { locale = null }
       if (locale !== undefined && locale !== null && typeof locale.bind === 'function') {
         settingsLocale = locale
         try {
