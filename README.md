@@ -222,10 +222,10 @@
 https://github.com/GGbond553/dsh-better-UI-Motion
 ```
 
-或者用命令行：
+或者用命令行安装预编译包（推荐，免去拉取整仓）：
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.4.0/dsh-better-ui-motion-1.4.0.tgz
 ```
 
 安装后**完全退出 DSH 再启动**（不是刷新页面）。首次启动会在控制台看到：
