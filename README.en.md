@@ -42,7 +42,7 @@ In one line: **new content grows in; old content folds back.**
 | Menus, dialogs, tooltips | Lift/scale in without a fade (a fade would kill glass blur); a 150ms clone fades out on close |
 | Switching models | The label swaps with a 2.5px blur-and-rise, rows stagger in, the selection pops a check |
 | Any control | Hover, focus, press and state colours share one curve, with a small spring on press |
-| Waiting for the first token | A breathing placeholder row appears and leaves when output starts |
+| Waiting for output | A breathing status row appears once the bubble is in place, and leaves when output starts |
 | Switching sessions | The transcript lifts 240ms on the compositor (translate only, no whole-tree fade) |
 | Returning to a running conversation | Detects the live turn, adopts its tail row and keeps following and growing it; history is not replayed |
 
@@ -189,10 +189,13 @@ briefly touches the floor stops the motion even though the model keeps writing. 
   `[data-holding]`, the plugin adopts the current tail row at its current height (nothing is
   replayed from zero) and continues following and growing it.
 
-### 10. Waiting for the first token
+### 10. Waiting for output
 
-After sending, a `Waiting for the first token` row breathes over 1400ms until output starts, a
+After sending, a `Waiting for output` row breathes over 1400ms until output starts, a
 context-injection row appears, or a review/analysis notice takes over; a 90-second cap cleans up.
+It is inserted **only after the new bubble has been committed**, plus a beat (~160ms) so the
+bubble plays its own entrance first: the order is always bubble → status, never a status row
+placed under the previous message and then moved.
 
 ### 11. The whole table
 
@@ -268,14 +271,14 @@ https://github.com/GGbond553/dsh-better-UI-Motion
 Or install the prebuilt package from a shell (avoids downloading the whole repository):
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.0/dsh-better-ui-motion-1.2.0.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.1/dsh-better-ui-motion-1.2.1.tgz
 ```
 
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.2.0 module evaluated
-[dsh-better-ui-motion] v1.2.0 active (18 controllers)
+[dsh-better-ui-motion] v1.2.1 module evaluated
+[dsh-better-ui-motion] v1.2.1 active (18 controllers)
 ```
 
 ### 3. Local directory

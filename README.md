@@ -187,11 +187,13 @@
   `[data-streaming]` / `[data-chat-running]` / `[data-holding]`，插件会认领当前
   尾部行（保持当前高度、不从 0 重播），继续跟随并继续生长。
 
-### 10. 首字等待
+### 10. 等待输出
 
-发送后到第一个 token 出现前，会有一行 `正在等待首字` 的占位提示，带 1400ms
-的呼吸循环；真正开始输出、出现上下文注入行、或被审查类提示接管时自动消失，
-最长 90 秒兜底。
+发送后到第一个 token 出现前，会有一行 `正在等待输出` 的状态提示，带 1400ms
+的呼吸循环。它**只在新气泡落到对话流里之后**才插入，并再错开约 160ms，让气泡
+先播完自己的入场——顺序永远是「气泡 → 状态提示」，不会插到上一条消息下面再
+挪过来。真正开始输出、出现上下文注入行、或被审查类提示接管时自动消失，最长
+90 秒兜底。
 
 ### 11. 一张总表
 
@@ -213,7 +215,7 @@
 | 回到底部 | 420ms | easeInOutCubic |
 | 会话切换 | 240ms | `ease-out`（仅 translate，合成层） |
 | todo / dock 面板 | 330ms | `ease-out` |
-| 首字呼吸 | 1400ms 循环 | `ease-in-out` |
+| 等待输出呼吸 | 1400ms 循环 | `ease-in-out` |
 
 ---
 
@@ -270,14 +272,14 @@ https://github.com/GGbond553/dsh-better-UI-Motion
 或者用命令行安装预编译包（推荐，免去拉取整仓）：
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.0/dsh-better-ui-motion-1.2.0.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.1/dsh-better-ui-motion-1.2.1.tgz
 ```
 
 安装后**完全退出 DSH 再启动**（不是刷新页面）。首次启动会在控制台看到：
 
 ```
-[dsh-better-ui-motion] v1.2.0 module evaluated
-[dsh-better-ui-motion] v1.2.0 active (18 controllers)
+[dsh-better-ui-motion] v1.2.1 module evaluated
+[dsh-better-ui-motion] v1.2.1 active (18 controllers)
 ```
 
 ### 方式三：本地目录

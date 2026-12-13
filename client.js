@@ -503,6 +503,15 @@ html[data-dsm-glass='off'] div[data-phase]:has(header[data-window-drag]) header[
 }
 
 [data-dsm-staged] {
+  /* The clamp is a max-height, so only the border box is held. A flex item's
+     automatic minimum size is content-based; without this it could floor the
+     row back to its content height and defeat the clamp entirely. */
+  min-height: 0;
+  /* The row's flow gap is a margin-top, and the host transitions it over 160ms
+     while a turn is live. The controller writes that margin every pass, so the
+     transition has to be off or every frame of the growth is re-smoothed into a
+     160ms lag — the drift that reads as the transcript moving on its own. */
+  transition: none !important;
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--dsm-stage-fade, 0px)), transparent 100%);
   mask-image: linear-gradient(to bottom, #000 calc(100% - var(--dsm-stage-fade, 0px)), transparent 100%);
   -webkit-mask-repeat: no-repeat;
@@ -1321,7 +1330,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.0 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.1 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -3506,8 +3515,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         dirty: new Set(),
         /** Candidates waiting for the next batch pass. */
         queued: new Set(),
-        /** Time accumulated for the throttled growth pass. */
-        pendingDt: 0,
       }
 
       const STAGE_TAU = 110
@@ -3534,6 +3541,15 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       const STAGED = 'data-dsm-staged'
 
+      /**
+       * When the stage last wrote a row height.
+       *
+       * The host follows every content resize, so a growth write produces a
+       * scroll delta of our own making. The live-follow glide must not treat
+       * that as a jump to mask — see `onGlideScroll`.
+       */
+      let stageWroteAt = 0
+
       function stageFade(element, px) {
         element.style.setProperty('--dsm-stage-fade', `${Math.max(0, px).toFixed(2)}px`)
       }
@@ -3541,8 +3557,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       function stageEnd(element) {
         PERF.trace('stage.end', '')
         stage.items.delete(element)
-        element.removeAttribute(STAGED)
+        // The gap was released at its natural value before this point; the
+        // inline copy goes so the host's own rule owns it again. Dropped while
+        // the marker (and with it `transition: none`) is still on the row, so no
+        // transition can start on the way out.
+        element.style.removeProperty('margin-top')
         element.style.removeProperty('max-height')
+        element.removeAttribute(STAGED)
         // `height` is never written by this controller: the host's own fold
         // batch owns it inline on a row (`height`/`margin-top`/`opacity`), so
         // clearing it here would strand a fold that is mid-flight.
@@ -3615,6 +3636,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         row.setAttribute(STAGED, '')
         row.style.maxHeight = `${height.toFixed(2)}px`
         stageFade(row, 0)
+        // The row is already laid out, gap included: nothing to bring in.
+        const gap = gapOf(row)
         stage.items.set(row, {
           total,
           revealed: height,
@@ -3625,6 +3648,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           fadeFrom: 0,
           fadeAt: 0,
           fadeOn: total > STAGE_FADE_MIN,
+          gap,
+          gapShown: gap,
+          gapKnown: true,
         })
         PERF.trace('stage.adopt', `${row.getAttribute('data-chat-flow-kind') || 'row'} ${height.toFixed(0)}px`)
         stageEnsure()
@@ -3637,15 +3663,15 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         try {
         const dt = stage.lastTs === 0 ? 16 : Math.min(64, Math.max(0, now - stage.lastTs))
         stage.lastTs = now
-        // Same 32ms budget as the text reveal: one layout pass per write batch
-        // instead of one per staged element.
-        stage.pendingDt += dt
-        if (stage.pendingDt < 32 && stage.items.size > 0) {
-          stage.frame = requestAnimationFrame(stageTick)
-          return
-        }
-        const stepDt = stage.pendingDt
-        stage.pendingDt = 0
+        // One write per frame, not one per 32ms.
+        //
+        // The 32ms batch halved the layout passes, but the host follows every
+        // content resize, so it turned the follow into a 30Hz staircase: the
+        // transcript advanced in visible steps while the reader was looking at
+        // the tail. The writes are already integer-rounded and skipped when the
+        // value did not change, so a frame that cannot move the box by a whole
+        // pixel costs one string compare and no layout.
+        const stepDt = dt
         let alive = false
         for (const [element, item] of stage.items) {
           if (!element.isConnected) {
@@ -3676,6 +3702,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
               alive = true
             }
             const total = Math.max(item.total, item.revealed)
+            // The gap is eased on the same pass as the height, so the row's
+            // whole vertical contribution grows as one motion (see gapOf).
+            const gap = item.gap ?? 0
+            const gapRate = Math.min(1, Math.max(revealRate(total, stepDt), STAGE_MIN_RATE))
+            item.gapShown = (item.gapShown ?? 0) + (gap - (item.gapShown ?? 0)) * gapRate
+            if (Math.abs(gap - item.gapShown) < 0.2) item.gapShown = gap
+            const gapText = `${Math.round(item.gapShown)}px`
+            if (element.style.marginTop !== gapText) element.style.marginTop = gapText
             if (item.fadeOn) {
               item.fade = Math.min(STAGE_FADE_PX, item.fade + (dt / STAGE_FADE_IN) * STAGE_FADE_PX)
               stageFade(element, item.fade)
@@ -3684,7 +3718,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             if (pending > STAGE_SNAP) {
               item.phase = 'grow'
               item.revealed = Math.min(total, item.revealed + Math.max(pending * revealRate(total, stepDt), pending * STAGE_MIN_RATE))
-              element.style.maxHeight = `${item.revealed.toFixed(2)}px`
+              // Whole pixels: a fractional clamp re-lays-out the row and
+              // everything under it on half-pixel boundaries every pass, which
+              // is what makes the text shimmer while it grows.
+              const next = `${Math.round(item.revealed)}px`
+              if (element.style.maxHeight !== next) {
+                element.style.maxHeight = next
+                stageWroteAt = now
+              }
               stagePayOwed(element, item)
               alive = true
               continue
@@ -3698,7 +3739,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
               item.revealed = total
               item.phase = 'hold'
               item.holdAt = item.holdAt ?? now
-              element.style.maxHeight = `${total.toFixed(2)}px`
+              const held = `${Math.round(total)}px`
+              if (element.style.maxHeight !== held) {
+                element.style.maxHeight = held
+                stageWroteAt = now
+              }
               stageFade(element, 0)
               stagePayOwed(element, item)
               continue
@@ -3706,6 +3751,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             // Reached the content height: release the clamp (auto height is the
             // same number, so nothing moves) and retire the band.
             item.revealed = total
+            // Release the gap at its natural value first: dropping the inline
+            // margin must not move the row either.
+            if (item.gapShown !== gap) {
+              item.gapShown = gap
+              element.style.marginTop = `${Math.round(gap)}px`
+            }
             element.style.removeProperty('max-height')
             item.phase = 'fade'
             item.fadeFrom = item.fade
@@ -3825,6 +3876,47 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         flushStageQueue()
       }
 
+      /**
+       * The gap the host puts above this row, in px.
+       *
+       * The stage clamps a `max-height`, so it holds the border box and nothing
+       * else — while the host expresses the flow gap as `margin-top` on the row
+       * itself (4px by default, 12/16px at a turn boundary, larger around a
+       * steering batch) and only gives it to a row that has content. That
+       * margin is the one vertical contribution a clamped row still makes, and
+       * it must be owned here or the transcript is pushed on a clock of its own
+       * (the host transitions it over 160ms during a live turn).
+       *
+       * The value is read from the used margin, never reconstructed: the host
+       * derives it from a general-sibling rule, an `:empty` exclusion and a
+       * per-row custom property, and a second copy of that rule would drift.
+       *
+       * @param {Element} element - direct child of the flow column.
+       * @param {boolean} [inline] - lift the inline copy first, for a row whose
+       *   gap was not known when it entered the stage.
+       * @returns {number} px, 0 when the host applies none.
+       */
+      function gapOf(element, inline = false) {
+        let cache = null
+        if (inline) {
+          cache = element.style.getPropertyValue('margin-top')
+          element.style.removeProperty('margin-top')
+        }
+        let value = 0
+        try { value = Number.parseFloat(getComputedStyle(element).marginTop) } catch { /* no style */ }
+        if (cache !== null) element.style.setProperty('margin-top', cache === '' ? '0px' : cache)
+        return Number.isFinite(value) && value > 0 ? value : 0
+      }
+
+      /**
+       * A row the host has committed without its content yet.
+       *
+       * The host's gap rule excludes exactly this state, which is why a row is
+       * inserted with no gap and gets one a commit later — and why a gap read
+       * taken too early reports zero and must not be trusted.
+       */
+      const isBlankRow = node => node.matches(':is(:empty, :has(> [data-slot="conversation.chat.node"]:empty))')
+
       function flushStageQueue() {
         const candidates = [...stage.queued]
         stage.queued.clear()
@@ -3871,6 +3963,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Read pass: no writes between these, so only the first read can force
         // a layout.
         const heights = ready.map(element => Math.max(element.getBoundingClientRect().height, element.scrollHeight))
+        const gaps = ready.map(element => gapOf(element))
         // Write pass.
         for (let index = 0; index < ready.length; index += 1) {
           const element = ready[index]
@@ -3879,7 +3972,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           // appear; playing them would just add flicker. A flow row is always
           // played even when it was inserted empty and fills a frame later —
           // that is exactly the case of the user bubble.
-          if (row) { beginStage(element, Math.max(heights[index], 12)); continue }
+          if (row) { beginStage(element, Math.max(heights[index], 12), gaps[index]); continue }
           // Only block-level cards play outside a row. Icons and inline nodes
           // (svg/path/span inside a tool card) were being staged and animated
           // as if they were content.
@@ -3887,12 +3980,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             PERF.trace('stage.skip', `inline ${element.tagName.toLowerCase()}`)
             continue
           }
-          if (heights[index] > 40) beginStage(element, heights[index])
+          if (heights[index] > 40) beginStage(element, heights[index], gaps[index])
           else PERF.trace('stage.skip', `tiny ${heights[index].toFixed(0)}px`)
         }
       }
 
-      function beginStage(element, total) {
+      function beginStage(element, total, gap) {
         PERF.trace('stage.begin', `${element.getAttribute('data-chat-flow-kind') || element.tagName.toLowerCase()} ${total.toFixed(0)}px`)
         // Only the current tail row can still grow; a newer row takes over.
         releaseHeld(element)
@@ -3902,6 +3995,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // stage is removed — that is what stops the row from jumping by its
         // margin at the end of the playback.
         element.style.maxHeight = '0px'
+        // The clamp is a max-height, so it holds the border box and nothing
+        // else. The flow gap is `margin-top` on the row — outside that box —
+        // and the host brings it in on a 160ms transition of its own once the
+        // row has content. Left alone, a row whose box is pinned at zero still
+        // pushes the transcript by up to 16px. The gap is owned here for the
+        // duration and eased in with the same pass as the height.
+        element.style.marginTop = '0px'
         stageFade(element, 0)
         stage.items.set(element, {
           total,
@@ -3912,6 +4012,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           fadeFrom: 0,
           fadeAt: 0,
           fadeOn: total > STAGE_FADE_MIN,
+          gap,
+          gapShown: 0,
+          // A row committed before its content has no gap yet; the observer
+          // re-reads it on the batch that fills the row in.
+          gapKnown: gap > 0,
         })
         stageEnsure()
       }
@@ -4671,6 +4776,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        * translate is removed when the turn ends.
        * ------------------------------------------------------------------ */
       const GLIDE_TAU = 90
+      /**
+       * How long after a growth write a scroll delta still counts as ours.
+       *
+       * The stage writes every ~32ms, so this swallows the host's follow of our
+       * own animation and nothing else: a real jump (a reflow the stage did not
+       * animate) still arrives later than this and is glided.
+       */
+      const GLIDE_OURS_MS = 120
       let glideFlow = null
       let glideBox = null
       let glideMode = 'style'
@@ -4690,7 +4803,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function applyGlide() {
         if (glideFlow === null) return
-        if (glideOffset < 0.5) {
+        // Whole pixels only. A fractional translate puts the whole column on a
+        // compositor layer at a half-pixel offset and the browser resamples the
+        // text on it: that is the soft, shimmering type seen while the viewport
+        // was gliding, not a font or antialiasing setting.
+        const px = glideOffset < 0.5 ? 0 : Math.round(glideOffset)
+        if (px === 0) {
           glideOffset = 0
           if (glideMode === 'style') {
             if (glideBox !== null) glideBox.style.removeProperty('translate')
@@ -4700,9 +4818,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           return
         }
         if (glideMode === 'style') {
-          if (glideBox !== null) glideBox.style.translate = `0 ${glideOffset.toFixed(2)}px`
+          if (glideBox !== null) glideBox.style.translate = `0 ${px}px`
         } else {
-          glideFlow.style.setProperty('--dsm-flow-glide', `${glideOffset.toFixed(2)}px`)
+          glideFlow.style.setProperty('--dsm-flow-glide', `${px}px`)
         }
       }
 
@@ -4737,6 +4855,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           resetGlide()
           return
         }
+        // Our own growth moves the floor and the host follows it; that follow
+        // IS the animation. Masking it here pushed the content below the floor
+        // and sprang it back between two growth passes — the up-down flicker
+        // felt while an answer streams, and the reason the whole column sat on
+        // a fractional translate. Only jumps the stage did not produce are
+        // worth gliding.
+        if (performance.now() - stageWroteAt < GLIDE_OURS_MS) return
         const delta = top - previous
         // A huge downward move is a jump or a restore, never the tail follow.
         if (delta > 320) { resetGlide(); return }
@@ -4963,6 +5088,16 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
               const staged = host === null ? null : host.closest('[data-dsm-staged]')
               if (staged !== null) {
                 stage.dirty.add(staged)
+                // A row is committed empty and filled a commit later — that is
+                // when the host starts applying its flow gap. Learn it here, on
+                // the batch that fills the row, so the gap can be eased in with
+                // the growth instead of appearing all at once at the end.
+                const known = stage.items.get(staged)
+                if (known !== undefined && !known.gapKnown && !isBlankRow(staged)) {
+                  const gap = gapOf(staged, true)
+                  known.gap = Math.max(known.gap ?? 0, gap)
+                  known.gapKnown = true
+                }
                 // A held row stays clamped for the rest of the turn; new text
                 // has to restart the growth pass, not wait for an unrelated
                 // stage candidate.
@@ -5404,20 +5539,38 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
      * ================================================================== */
 
     /**
-     * While a just-sent turn has no first token yet, show one status row inside
-     * the innermost process container (falling back to the flow) so the reader
-     * gets feedback. Removed as soon as streaming content exists.
+     * While a just-sent turn has nothing to show yet, one status row reports
+     * that output is being waited for. Removed as soon as streaming content
+     * exists.
+     *
+     * The row is inserted only once the *new* user bubble has been committed,
+     * and a beat after it so the bubble plays its own entrance first. Both
+     * parts used to be inverted: the claim ran in the capture phase of the send
+     * gesture — before the host committed the message — so the placeholder was
+     * appended next to the previous turn's bubble and had to be moved a moment
+     * later, on the heaviest frame of the turn. That move, plus a DOM insert in
+     * the send task, is the stall felt while the bubble is still arriving.
+     *
+     * The `[data-dsm-first-token]` marker keeps its historical name; it is a
+     * host-visible contract only inside this bundle.
+     *
      * @returns disposer removing listeners, timers and the row.
      */
     function installFirstTokenHint() {
       if (typeof document === 'undefined' || typeof MutationObserver !== 'function') {
         return () => {}
       }
+      /** How long the bubble gets to itself before the status row lands. */
+      const AFTER_BUBBLE_MS = 160
       let waiting = false
       let row = null
       let poll = 0
       let timeout = 0
       let observer = null
+      /** Newest user row at the moment the send was claimed. */
+      let anchor = null
+      /** Deferred insert, so the status row never shares a frame with the bubble. */
+      let showTimer = 0
 
       document.querySelectorAll('[data-dsm-first-token]').forEach(node => node.remove())
 
@@ -5425,13 +5578,34 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         waiting = false
         if (poll !== 0) { clearInterval(poll); poll = 0 }
         if (timeout !== 0) { clearTimeout(timeout); timeout = 0 }
+        if (showTimer !== 0) { clearTimeout(showTimer); showTimer = 0 }
         if (observer !== null) { observer.disconnect(); observer = null }
         if (row !== null) { row.remove(); row = null }
       }
 
+      /** The newest user/steering row, or null before the first one exists. */
+      function newestUser() {
+        const users = document.querySelectorAll('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')
+        return users.length === 0 ? null : users[users.length - 1]
+      }
+
+      /**
+       * Real output, not merely the assistant row.
+       *
+       * The host mounts that row — and marks it `data-streaming` — in the same
+       * commit that lands the user bubble, before the first token exists. Keying
+       * off the attribute alone therefore retired the status row in exactly the
+       * commit it was owed to, so it never appeared at all once the row was
+       * inserted after the bubble instead of before it. Only a text block that
+       * actually carries text counts as output.
+       */
+      const OUTPUT_BLOCKS = '[data-streaming] p, [data-streaming] li, [data-streaming] pre, [data-streaming] td, [data-streaming] th, [data-streaming] h1, [data-streaming] h2, [data-streaming] h3, [data-streaming] h4, [data-streaming] h5, [data-streaming] h6'
+
       function started() {
-        return document.querySelector('[data-chat-flow-kind="assistant-step"] [data-streaming]') !== null
-          || document.querySelector('[data-streaming] p, [data-streaming] li') !== null
+        for (const block of document.querySelectorAll(OUTPUT_BLOCKS)) {
+          if ((block.textContent ?? '').trim() !== '') return true
+        }
+        return false
       }
 
       // A context-injection row is the first Chat node a turn can render
@@ -5469,37 +5643,41 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       function ensure() {
         PERF.frame('hint')
         if (!waiting) return
-        const flowRoot = document.querySelector('[data-slot="conversation.chat.flow"]')
         const hintDone = PERF.mark('hint:ensure')
         try {
         if (started() || injected() || blocked()) { finish(); return }
+        // Already in place: nothing left to schedule.
+        if (row !== null && row.isConnected) return
+        // The bubble comes first. Until a user row exists that was not there
+        // when the send was claimed, there is nothing for the status row to sit
+        // under: the previous turn's bubble is not ours, and appending next to
+        // it put the status row above the message it describes.
+        const lastUser = newestUser()
+        if (lastUser === null || lastUser === anchor) return
+        if (showTimer !== 0) return
+        // Give the bubble its own entrance before adding a row below it, so the
+        // two animations never land in the same frame.
+        showTimer = window.setTimeout(() => { showTimer = 0; place() }, AFTER_BUBBLE_MS)
+        } finally { hintDone() }
+      }
+
+      /** Insert the status row directly under the new bubble. */
+      function place() {
+        if (!waiting) return
+        if (started() || injected() || blocked()) { finish(); return }
+        const lastUser = newestUser()
+        if (lastUser === null || lastUser === anchor) return
         if (row === null) {
           row = document.createElement('div')
           row.setAttribute('data-dsm-first-token', '')
           row.setAttribute('role', 'status')
-          row.textContent = '正在等待首字'
+          row.textContent = '正在等待输出'
         }
-        // The hint belongs at the start of the next request: right after the
-        // newest user/steering row, never above it.
-        const scope = flowRoot === null ? document : flowRoot
-        const users = scope.querySelectorAll('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')
-        const lastUser = users[users.length - 1]
-        if (lastUser !== undefined) {
-          if (row.parentElement !== lastUser.parentElement || row.previousElementSibling !== lastUser) {
-            lastUser.after(row)
-          }
-          return
+        // One write, in the right place, with the bubble already laid out: no
+        // move after the fact.
+        if (row.parentElement !== lastUser.parentElement || row.previousElementSibling !== lastUser) {
+          lastUser.after(row)
         }
-        if (!row.isConnected) {
-          // `[data-chat-flow]` is no longer unique: the host also marks every
-          // process-group content with it, and taking the last match appended
-          // the placeholder inside a collapsed group body. The flow outlet is
-          // the one place rows belong.
-          const target = document.querySelector('[data-slot="conversation.chat.flow"]')
-            ?? document.querySelector('[data-chat-flow]')
-          if (target !== null) target.append(row)
-        }
-        } finally { hintDone() }
       }
 
       function begin() {
@@ -5508,9 +5686,17 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // answer and the new user message and collapse the turn gap.
         document.querySelectorAll('[data-dsm-first-token]').forEach(node => node.remove())
         row = null
-        if (blocked()) return
+        // `blocked()` is deliberately not asked here: it walks every live region
+        // in the document and the send task must stay cheap. `ensure()` asks it
+        // before anything is shown, which is the only place it matters.
+        // Remember what the flow looked like before the message is committed:
+        // anything newer than this is the bubble this hint belongs to.
+        anchor = newestUser()
         waiting = true
-        ensure()
+        // Out of the send task: this is the frame that commits the message and
+        // starts the bubble, and the status row cannot be needed before that
+        // commit anyway. Nothing here is allowed to compete with it.
+        window.setTimeout(ensure, 0)
         poll = window.setInterval(ensure, 200)
         timeout = window.setTimeout(finish, 90000)
         const flow = document.querySelector('[data-slot="conversation.chat.flow"]')
@@ -6096,7 +6282,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.0 active (18 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.1 active (18 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only
