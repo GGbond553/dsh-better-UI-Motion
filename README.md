@@ -169,7 +169,7 @@
 
 ### 9. AI 输出期间：持续跟随，不因触底停下
 
-这是 1.5.0 的核心修正。宿主自己的跟随在距底部 25px 内会直接写 `scrollTop`
+这是 1.1.0 的核心修正。宿主自己的跟随在距底部 25px 内会直接写 `scrollTop`
 （瞬跳），所以一旦追上输出，滚动就没有动画了；段落中途偶尔触底，后面的内容
 继续出现，但滚动动画已经停住。现在：
 
@@ -270,14 +270,14 @@ https://github.com/GGbond553/dsh-better-UI-Motion
 或者用命令行安装预编译包（推荐，免去拉取整仓）：
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.6.3/dsh-better-ui-motion-1.6.3.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.0/dsh-better-ui-motion-1.2.0.tgz
 ```
 
 安装后**完全退出 DSH 再启动**（不是刷新页面）。首次启动会在控制台看到：
 
 ```
-[dsh-better-ui-motion] v1.6.3 module evaluated
-[dsh-better-ui-motion] v1.6.3 active (18 controllers)
+[dsh-better-ui-motion] v1.2.0 module evaluated
+[dsh-better-ui-motion] v1.2.0 active (18 controllers)
 ```
 
 ### 方式三：本地目录

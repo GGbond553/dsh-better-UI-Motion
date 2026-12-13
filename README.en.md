@@ -168,7 +168,7 @@ them would reflow the whole transcript.
 
 ### 9. While the model writes: continuous follow, no stop at the floor
 
-This is the core 1.5.0 fix. The host's own follow assigns `scrollTop` directly within 25px of the
+This is the core 1.1.0 fix. The host's own follow assigns `scrollTop` directly within 25px of the
 floor, so once it catches up with the output, the scroll has no animation left; a paragraph that
 briefly touches the floor stops the motion even though the model keeps writing. Now:
 
@@ -268,14 +268,14 @@ https://github.com/GGbond553/dsh-better-UI-Motion
 Or install the prebuilt package from a shell (avoids downloading the whole repository):
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.6.3/dsh-better-ui-motion-1.6.3.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.0/dsh-better-ui-motion-1.2.0.tgz
 ```
 
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.6.3 module evaluated
-[dsh-better-ui-motion] v1.6.3 active (18 controllers)
+[dsh-better-ui-motion] v1.2.0 module evaluated
+[dsh-better-ui-motion] v1.2.0 active (18 controllers)
 ```
 
 ### 3. Local directory

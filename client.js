@@ -972,26 +972,135 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     }
 
     /**
-     * Conversation switches, announced to every controller.
+     * Run at the end of the current task's microtask checkpoint.
+     *
+     * MutationObserver callbacks are all served by one compound microtask, so a
+     * microtask queued from inside one of them runs after every observer of
+     * that batch has been served — including observers created after this one.
+     */
+    const afterTask = typeof queueMicrotask === 'function'
+      ? queueMicrotask
+      : fn => { Promise.resolve().then(fn) }
+
+    /**
+     * Transcript identity, shared by every controller that observes the
+     * conversation.
      *
      * The host replaces the transcript wholesale when another session is
-     * opened. Every controller keeps per-element state (revealed heights, the
-     * stage queue, the pinned composer), and that state belongs to the
-     * previous transcript. One observer detects the switch, announces it, and
-     * plays the incoming conversation in.
+     * opened, and it does so inside one commit: `[data-conversation-content]`
+     * either survives with a new `data-conversation-session`, or is replaced
+     * with its session already set, and the rows arrive in the same task.
+     *
+     * Every controller keeps per-element state for the transcript it is looking
+     * at (revealed heights, the row stage, the pinned composer) and that state
+     * belongs to the previous transcript, so the switch has to be detected
+     * exactly once and BEFORE the new rows are painted. Detection therefore can
+     * never be polled or deferred: an interval discovers the switch only after
+     * the incoming conversation has been fully painted, and whatever motion it
+     * then starts reads as the page being pulled up and dropped again. `sync()`
+     * is called from the top of every observer callback instead — whichever
+     * runs first performs the reset and the rest see nothing to do.
      */
-    const sessionSignal = {
+    const transcriptSignal = {
       epoch: 0,
       listeners: new Set(),
-      subscribe(listener) {
-        sessionSignal.listeners.add(listener)
-        return () => sessionSignal.listeners.delete(listener)
+      /** Cached container; a detached one is replaced by the next query. */
+      content: null,
+      /** Session id the cache was resolved for. */
+      session: null,
+      /** Set once the host has published a session id at least once. */
+      published: false,
+      /** The switch performed in this task, waiting for its entrance. */
+      pending: null,
+      tokens: 0,
+      /** Mounted transcript container, read without touching the cache. */
+      current() {
+        if (typeof document === 'undefined') return null
+        const cached = transcriptSignal.content
+        if (cached !== null && cached.isConnected) return cached
+        // This build also renders an embedded conversation (a preview inside
+        // another surface). The chat column owns the transcript, so it is
+        // preferred; taking whichever came first in document order would move
+        // the identity onto a preview that opens and closes under us.
+        return document.querySelector('[data-conversation-content]:not([data-conversation-variant="embedded"])')
+          ?? document.querySelector('[data-conversation-content]')
       },
-      notify() {
-        sessionSignal.epoch += 1
-        for (const listener of sessionSignal.listeners) {
+      /**
+       * What makes this transcript this transcript.
+       *
+       * The host publishes the session on the container, which is the honest
+       * key: it changes once per switch and never while paging history. Builds
+       * that do not publish it fall back to the first row's key, which is what
+       * this used to rely on alone.
+       *
+       * Once this host has published an id, a container without one is the
+       * new-conversation screen, not an older build: answering with a row key
+       * there would make the first message of a new conversation look like a
+       * switch and slide the whole transcript.
+       * @param {?Element} element - transcript container.
+       * @returns {?string} identity, or null before a transcript exists.
+       */
+      identityOf(element) {
+        if (element === null) return null
+        const session = element.getAttribute('data-conversation-session')
+        // An empty attribute is the new-conversation screen as well: React omits
+        // an undefined prop but keeps '', so both shapes have to mean "no
+        // session yet".
+        if (session !== null && session !== '') {
+          transcriptSignal.published = true
+          return session
+        }
+        if (transcriptSignal.published) return null
+        const first = element.querySelector('[data-chat-flow-key], [data-chat-anchor-key], [data-chat-node-key]')
+        if (first === null) return null
+        return first.getAttribute('data-chat-flow-key')
+          ?? first.getAttribute('data-chat-anchor-key')
+          ?? first.getAttribute('data-chat-node-key')
+      },
+      /**
+       * Detect a replacement and announce it to every controller.
+       * @returns {boolean} true only for the call that performed the reset.
+       */
+      sync() {
+        const element = transcriptSignal.current()
+        const replaced = element !== transcriptSignal.content
+        const next = transcriptSignal.identityOf(element)
+        const previous = transcriptSignal.session
+        transcriptSignal.content = element
+        if (!replaced && next === previous) return false
+        transcriptSignal.session = next
+        // Hero ↔ session is not a switch: starting a conversation commits its
+        // first row through the send path, which owns that motion. Sliding the
+        // whole transcript there would be noise on every first message.
+        if (previous === null || next === null) return false
+        transcriptSignal.epoch += 1
+        transcriptSignal.tokens += 1
+        const token = transcriptSignal.tokens
+        const pending = { element, token }
+        transcriptSignal.pending = pending
+        // The switch is good for this task only. Anything that reads it after
+        // the transcript has been painted gets nothing — a late entrance is
+        // exactly the defect this exists to prevent.
+        afterTask(() => {
+          if (transcriptSignal.pending === pending) transcriptSignal.pending = null
+        })
+        for (const listener of transcriptSignal.listeners) {
           try { listener() } catch { /* one controller cannot break the rest */ }
         }
+        return true
+      },
+      /**
+       * Hand the switch of this task to the one controller that plays it.
+       * @returns {?{ element: ?Element, token: number }} null once painted.
+       */
+      take() {
+        const pending = transcriptSignal.pending
+        transcriptSignal.pending = null
+        return pending === undefined ? null : pending
+      },
+      subscribe(listener) {
+        transcriptSignal.listeners.add(listener)
+        return () => transcriptSignal.listeners.delete(listener)
       },
     }
 
@@ -1212,7 +1321,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.6.3 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.0 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -1250,17 +1359,44 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       return Math.min(0.85, 1 - Math.exp(-Math.max(0, dt) / tau))
     }
 
-    /** Duration scale from the settings, read without a layout flush. */
+    /**
+     * Duration scale from the settings, read without a layout flush. */
     const motionScale = () => {
       if (typeof document === 'undefined') return 1
       const value = Number.parseFloat(document.documentElement.style.getPropertyValue('--dsm-scale'))
       return Number.isFinite(value) ? Math.max(0, value) : 1
     }
 
+    /**
+     * Keep a delayed animation from painting its own final state.
+     *
+     * A WAAPI animation with `delay` only applies its keyframes once it enters
+     * the active phase, and `fill: 'none'` explicitly opts out of the before
+     * phase. A staggered entrance with `fill: 'none'` therefore renders every
+     * delayed element fully settled for the length of its delay, then jumps it
+     * back to the first keyframe and plays — the same "it was already there,
+     * then it moved" defect as starting an animation a frame late, just with
+     * the delay as the frame. `backwards` fills exactly the gap and leaves
+     * nothing behind afterwards, so the correction belongs here, once, instead
+     * of at each of the call sites that pass a delay.
+     * @param {KeyframeAnimationOptions|number} options - caller options.
+     * @returns {KeyframeAnimationOptions|number} options safe to play.
+     */
+    function motionOptions(options) {
+      if (options === null || typeof options !== 'object') return options
+      const delay = typeof options.delay === 'number' ? options.delay : 0
+      if (!(delay > 0)) return options
+      if (options.fill === 'none' || options.fill === undefined) {
+        return { ...options, fill: 'backwards' }
+      }
+      if (options.fill === 'forwards') return { ...options, fill: 'both' }
+      return options
+    }
+
     /** WAAPI refuses some animations on detached or display:none nodes. */
     function safeAnimate(element, keyframes, options) {
       if (!hasAnimate()) return null
-      try { return element.animate(keyframes, options) } catch { return null }
+      try { return element.animate(keyframes, motionOptions(options)) } catch { return null }
     }
 
     const hasAnimate = () => typeof Element !== 'undefined'
@@ -2184,7 +2320,19 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       const menuMotion = createMotionEngine()
       let enteredMenu = null
 
-      function markMenu() {
+      /**
+       * Mark the dropdown so the stylesheet can own its surface, and play its
+       * entrance once per open.
+       *
+       * `enter` is false on the rebinding paths. A surface found while
+       * (re)binding the trigger may already be on screen — a hot reload, or a
+       * menu that outlived a trigger remount — and replaying the 230ms lift on
+       * a panel the reader is already looking at is exactly the "it was already
+       * there, then it jumped" defect. The real entrance comes from the
+       * `aria-expanded` observer, which runs before the menu is ever painted.
+       * @param {boolean} enter - play the entrance when the menu is open.
+       */
+      function markMenu(enter = true) {
         if (trigger === null || !trigger.isConnected) return
         // A collapsed trigger means the next open is a new entrance.
         if (trigger.getAttribute('aria-expanded') !== 'true') enteredMenu = null
@@ -2213,7 +2361,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // for the frame or two it takes React to unmount it, and playing the
         // 230ms lift on a card that is on its way out re-showed it — a second
         // flash on top of the exit ghost.
-        if (trigger.getAttribute('aria-expanded') !== 'false') enterMenu(menu)
+        if (enter && trigger.getAttribute('aria-expanded') !== 'false') enterMenu(menu)
         setupEffort(menu)
       }
 
@@ -2316,7 +2464,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       function sync() {
         const next = document.querySelector(SLOT_TRIGGER) ?? document.querySelector(CARD_TRIGGER)
         if (next === trigger) {
-          if (next !== null) markMenu()
+          // Rebinding never plays: whatever is on screen was there first.
+          if (next !== null) markMenu(false)
           return
         }
         if (labelObserver !== null) labelObserver.disconnect()
@@ -2335,7 +2484,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           scheduleMenuMark()
         })
         stateObserver.observe(next, { attributes: true, attributeFilter: ['aria-expanded'] })
-        markMenu()
+        markMenu(false)
       }
 
       function retry() {
@@ -2472,7 +2621,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let observer = null
       let sizeObserver = null
       let frame = 0
-      let settle = 0
       let attempts = 0
       let animating = null
       let lastHeight = 0
@@ -2577,13 +2725,16 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           hadApproval = hasApproval
           const incoming = approval ?? next.querySelector('[data-composer-card]')
           if (incoming === null) return
-          // Defer to the next task so the seat has its final natural height
-          // before the animation captures it.
-          if (settle !== 0) clearTimeout(settle)
-          settle = window.setTimeout(() => {
-            settle = 0
-            morph(incoming)
-          }, 0)
+          // Same microtask checkpoint, not the next task.
+          //
+          // A `setTimeout(0)` here runs after this frame has been painted, so
+          // the seat was already on screen at its new height before the morph
+          // captured it — and the ResizeObserver had already overwritten
+          // `lastHeight` with that height, which made `from === to` and played
+          // no morph at all. Reading inside the checkpoint is still before the
+          // paint, and still before the observer delivery that steals the
+          // baseline.
+          afterTask(() => { morph(incoming) })
         })
         observer.observe(next, { childList: true, subtree: true })
         hadApproval = next.querySelector('[data-approval-key]') !== null
@@ -2600,7 +2751,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       return () => {
         document.removeEventListener('click', onClick, true)
         if (frame !== 0) cancelAnimationFrame(frame)
-        if (settle !== 0) clearTimeout(settle)
         if (animating !== null) {
           try { animating.cancel() } catch { /* already settled */ }
           animating = null
@@ -2715,7 +2865,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       /** Surfaces already entered (or already on screen when we bound). */
       const entered = new WeakSet()
       let observer = null
-      let scanFrame = 0
       /**
        * A portaled surface can be re-created by React while it is opening; the
        * WeakSet cannot see the new node, so a rect/time window stops the same
@@ -2778,18 +2927,20 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         for (const element of document.querySelectorAll(SELECTOR)) entered.add(element)
       }
 
-      function scan() {
-        scanFrame = 0
-        for (const element of document.querySelectorAll(SELECTOR)) enter(element)
-      }
-
-      function schedule() {
-        scanFrame = 0
-        if (typeof requestAnimationFrame !== 'function') {
-          scan()
-          return
-        }
-        scanFrame = requestAnimationFrame(scan)
+      /**
+       * Enter the surfaces this batch added, inside the callback that added
+       * them.
+       *
+       * The observer callback is a microtask of the commit task, so it is the
+       * last moment before the browser paints the new panel: starting here
+       * means the entrance is already running when the panel is first shown.
+       * Scheduling a frame — what this used to do — let the panel paint once at
+       * its final geometry and only then pulled it back to the start keyframe,
+       * which on a tall menu reads as the card jumping down a second time.
+       */
+      function scanAdded(node) {
+        if (node.matches(SELECTOR)) enter(node)
+        for (const element of node.querySelectorAll(SELECTOR)) enter(element)
       }
 
       prime()
@@ -2799,12 +2950,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         for (const record of records) {
           for (const node of record.addedNodes) {
             if (node.nodeType !== 1) continue
-            // A batch may add a wrapper around a surface; one scheduled scan
-            // resolves both cases without walking the tree twice.
-            if (node.matches(SELECTOR) || node.querySelector(SELECTOR) !== null) {
-              schedule()
-              return
-            }
+            // A batch may add a wrapper around a surface, so the subtree is
+            // walked; only what was added is visited, never the document.
+            scanAdded(node)
           }
         }
       })
@@ -2813,7 +2961,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       return () => {
         observer?.disconnect()
         observer = null
-        if (scanFrame !== 0) cancelAnimationFrame(scanFrame)
         engine.dispose()
       }
     }
@@ -3359,9 +3506,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         dirty: new Set(),
         /** Candidates waiting for the next batch pass. */
         queued: new Set(),
-        /** Retries when a batch arrives outside the live window. */
-        retries: 0,
-        queueFrame: 0,
         /** Time accumulated for the throttled growth pass. */
         pendingDt: 0,
       }
@@ -3678,33 +3822,28 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        * one drain per delivery, all reads first, then all writes.
        */
       function drainStageQueue() {
-        // A retry frame already owns the queue; draining twice would measure
-        // the same candidates against a half-applied batch.
-        if (stage.queueFrame !== 0) return
         flushStageQueue()
       }
 
       function flushStageQueue() {
-        stage.queueFrame = 0
         const candidates = [...stage.queued]
         stage.queued.clear()
         if (candidates.length === 0) return
         if (off()) { PERF.trace('stage.skip', 'motion off'); return }
         if (!turnActive()) {
-          PERF.trace('stage.skip', `not live (${candidates.length})`)
-          // Do not drop them: the live window may open one frame later (the
-          // host commits the row before it starts the request). Retry briefly,
-          // then give up so a historical session load never plays.
-          stage.retries = (stage.retries ?? 0) + 1
-          if (stage.retries <= 3) {
-            for (const element of candidates) stage.queued.add(element)
-            if (stage.queueFrame === 0) stage.queueFrame = requestAnimationFrame(flushStageQueue)
+          // One fresh reading before giving up. The memo can hold a "false"
+          // from the typing phase for 150ms, and that stale answer is what used
+          // to send this batch to a retry frame — where the rows were clamped a
+          // frame AFTER they had already been painted at full height, and the
+          // clamp pulled the whole transcript up by their height. If the turn is
+          // genuinely not live (a history load) the rows simply appear at their
+          // natural height: no entrance is always better than a late one.
+          liveCheckedAt = 0
+          if (!turnActive()) {
+            PERF.trace('stage.skip', `not live (${candidates.length})`)
             return
           }
-          stage.retries = 0
-          return
         }
-        stage.retries = 0
         const ready = []
         for (const element of candidates) {
           if (stage.items.has(element) || element.hasAttribute(STAGED)) continue
@@ -4436,26 +4575,24 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         )
         if (heightAnim === null) return
         const animation = heightAnim
-        let settle = 0
         const finish = () => {
           if (heightAnim !== animation) return
           heightAnim = null
           target.style.removeProperty('height')
           lastHeight = panel.getBoundingClientRect().height
           try { animation.cancel() } catch { /* settled */ }
-          // One deferred pass: a draft change that landed while this animation
+          // One immediate pass: a draft change that landed while this animation
           // was running (the usual send) converges here instead of waiting for
-          // the next unrelated resize.
-          settle = requestAnimationFrame(() => {
-            settle = 0
-            if (heightAnim === null) easeCardHeight()
-          })
+          // the next unrelated resize. Deferring it by a frame left the inline
+          // clamp in place for exactly one paint at the new natural height, and
+          // the leftover convergence then had to start by shrinking back to
+          // `begin` — a visible catch-up bounce at the end of the animation.
+          afterTask(() => { if (heightAnim === null) easeCardHeight() })
         }
         animation.onfinish = finish
         animation.oncancel = () => {
           // Identity check: a superseded animation must not clear the newer
           // one, and the inline height it pinned must not strand.
-          if (settle !== 0) { cancelAnimationFrame(settle); settle = 0 }
           if (heightAnim !== animation) return
           heightAnim = null
           target.style.removeProperty('height')
@@ -4810,6 +4947,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         attachGlide()
         if (flowObserver !== null) flowObserver.disconnect()
         flowObserver = new MutationObserver(records => {
+          // Another conversation may have been committed under these records.
+          // Deciding that HERE — before anything is measured, clamped or
+          // adopted — is what keeps the incoming transcript from being treated
+          // as the live tail of the one that just went away, and it costs one
+          // `isConnected` check when nothing was replaced.
+          if (transcriptSignal.sync()) return
           PERF.frame('flow:mutate')
           PERF.count('flow:mutate', records.length)
           if (stage.items.size > 0) {
@@ -4925,7 +5068,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       let resize = null
       let cardEl = null
-      let frame = 0
       let cardFrame = 0
       let cardTries = 0
       /** The draft scroll viewport of the current card (cached per card). */
@@ -5050,11 +5192,16 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           trackBridge(height)
           // The scrollbar state is driven by input events and by the end of a
           // height animation; syncing it here ran ~270 times a second.
-          if (heightAnim !== null || frame !== 0) return
-          frame = requestAnimationFrame(() => {
-            frame = 0
-            if (heightAnim === null) easeCardHeight()
-          })
+          if (heightAnim !== null) return
+          // Eased in the delivery itself, not on the next frame.
+          //
+          // A ResizeObserver callback runs after layout and before paint, so
+          // this is still inside the commit that produced the new height. A
+          // `requestAnimationFrame` here belongs to the NEXT frame: the card
+          // painted once at its new height — the wrapped line fully visible —
+          // and only then snapped back to `begin` and grew again. That single
+          // frame is the pop every newline used to produce.
+          easeCardHeight()
           } finally { roDone() }
         })
         resize.observe(next)
@@ -5064,6 +5211,30 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let boundButtonPanel = null
       let buttonFrame = 0
       let buttonTries = 0
+      /** The send/stop control this observer animates. */
+      const CTA = /send|发送|stop|停止|暂停/i
+
+      /**
+       * The action button's entrance, played once per button that arrives.
+       *
+       * Only nodes the host inserts are played. This used to run for every
+       * button in the panel on any mutation the observer saw, which meant the
+       * control the reader had been looking at since the first paint was marked
+       * "new" by the first keystroke — and its entrance then ran on a button
+       * that had been fully visible for minutes.
+       */
+      function enterButton(button) {
+        const label = button.getAttribute('aria-label') ?? ''
+        if (!CTA.test(label)) return
+        if (button.dataset.dsmCta === label) return
+        button.dataset.dsmCta = label
+        if (off() || !hasAnimate()) return
+        safeAnimate(button,
+          [{ opacity: 0, scale: 0.92 }, { opacity: 1, scale: 1 }],
+          { duration: 190, easing: 'cubic-bezier(0.34, 1.32, 0.64, 1)' },
+        )
+      }
+
       function bindButtons() {
         const panel = card()
         if (panel === null) {
@@ -5076,7 +5247,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (panel === boundButtonPanel && buttonObserver !== null) return
         if (buttonObserver !== null) buttonObserver.disconnect()
         boundButtonPanel = panel
-        buttonObserver = new MutationObserver(() => {
+        // Everything already mounted counts as played: it predates the
+        // observer, so it has been painted and must never be animated in.
+        for (const button of panel.querySelectorAll('button[aria-label]')) {
+          const label = button.getAttribute('aria-label') ?? ''
+          if (CTA.test(label)) button.dataset.dsmCta = label
+        }
+        buttonObserver = new MutationObserver(records => {
           if (!panel.isConnected) {
             buttonObserver.disconnect()
             boundButtonPanel = null
@@ -5085,15 +5262,23 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           }
           if (off()) return
           if (!hasAnimate()) return
-          for (const button of panel.querySelectorAll('button[aria-label]')) {
-            const label = button.getAttribute('aria-label') ?? ''
-            if (!/send|发送|stop|停止|暂停/i.test(label)) continue
-            if (button.dataset.dsmCta === label) continue
-            button.dataset.dsmCta = label
-            safeAnimate(button,
-              [{ opacity: 0, scale: 0.92 }, { opacity: 1, scale: 1 }],
-              { duration: 190, easing: 'cubic-bezier(0.34, 1.32, 0.64, 1)' },
-            )
+          for (const record of records) {
+            // A label change on a button that is already on screen is a state
+            // swap, not an arrival: playing the entrance there blanks a
+            // control the reader is using. The dataset is refreshed silently.
+            if (record.type === 'attributes') {
+              const button = record.target
+              if (button instanceof Element) {
+                const label = button.getAttribute('aria-label') ?? ''
+                if (CTA.test(label)) button.dataset.dsmCta = label
+              }
+              continue
+            }
+            for (const node of record.addedNodes) {
+              if (node.nodeType !== 1 || !(node instanceof Element)) continue
+              if (node.matches('button[aria-label]')) enterButton(node)
+              for (const button of node.querySelectorAll('button[aria-label]')) enterButton(button)
+            }
           }
         })
         buttonObserver.observe(panel, {
@@ -5104,12 +5289,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         })
       }
 
-      const unsubscribeSession = sessionSignal.subscribe(() => {
+      const unsubscribeSession = transcriptSignal.subscribe(() => {
         // The queue and the pin belong to the transcript that just went away.
-        if (stage.queueFrame !== 0) { cancelAnimationFrame(stage.queueFrame); stage.queueFrame = 0 }
         stage.queued.clear()
         stage.dirty.clear()
-        stage.retries = 0
         stageClearAll()
         releaseComposerPin()
         pendingBridge = null
@@ -5188,7 +5371,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (flowFrame !== 0) cancelAnimationFrame(flowFrame)
         if (cardFrame !== 0) cancelAnimationFrame(cardFrame)
         if (buttonFrame !== 0) cancelAnimationFrame(buttonFrame)
-        if (frame !== 0) cancelAnimationFrame(frame)
         if (collapseFrame !== 0) { cancelAnimationFrame(collapseFrame); collapseFrame = 0 }
         collapseDropSetter = null
         if (heightAnim !== null) {
@@ -5200,7 +5382,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // release and no inline height to clear.
         if (sendCleanup !== null) sendCleanup()
         rowMotion.dispose()
-        if (stage.queueFrame !== 0) { cancelAnimationFrame(stage.queueFrame); stage.queueFrame = 0 }
         stage.queued.clear()
         stage.dirty.clear()
         releaseComposerPin()
@@ -5760,14 +5941,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         schedule()
       }
 
-      let seenEpoch = sessionSignal.epoch
-      const unsubscribeSession = sessionSignal.subscribe(() => {
+      let seenEpoch = transcriptSignal.epoch
+      const unsubscribeSession = transcriptSignal.subscribe(() => {
         // Another transcript: drop every block from the previous one and bind
         // again, so coming back re-attaches to the new stream surface.
         releaseAll()
         root = null
         dirty = true
-        seenEpoch = sessionSignal.epoch
+        seenEpoch = transcriptSignal.epoch
       })
       bind()
       probe = window.setInterval(() => {
@@ -5775,8 +5956,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           releaseAll()
           return
         }
-        if (seenEpoch !== sessionSignal.epoch) {
-          seenEpoch = sessionSignal.epoch
+        if (seenEpoch !== transcriptSignal.epoch) {
+          seenEpoch = transcriptSignal.epoch
           releaseAll()
           root = null
           dirty = true
@@ -5803,61 +5984,105 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     /**
      * Conversation switching.
      *
-     * Watches for the transcript being replaced (another session opened, or the
-     * same session reopened) and plays the incoming content in. It also tells
-     * every other controller to drop the state it kept for the previous
-     * transcript — that is what makes the listeners feel continuous when the
-     * user comes back: the reveal re-binds, the stage queue is cleared and the
-     * composer pin is released instead of pointing at detached nodes.
+     * Announces the replacement detected by `transcriptSignal` to every other
+     * controller, and plays the incoming conversation in: the reveal re-binds,
+     * the stage queue is cleared and the composer pin is released instead of
+     * pointing at detached nodes, so the listeners feel continuous when the
+     * user comes back.
+     *
+     * The entrance itself is played from inside the MutationObserver callback
+     * that inserted the new conversation. That callback is a microtask of the
+     * commit task, so it runs before the browser paints the new transcript —
+     * which is the whole point. This used to be a 500ms interval, so the switch
+     * was found up to half a second after the reader could already read it, and
+     * the 10px slide that followed pulled a page that was sitting still: the
+     * "switched, showed everything, then got yanked and dropped" report.
+     *
+     * Nothing here may wait a frame either. A `requestAnimationFrame` scheduled
+     * from a callback that the host also ran during the rendering steps fires
+     * after the paint, so the same defect would come back through the other
+     * door; when the entrance cannot start in the inserting commit it is
+     * dropped instead (see `transcriptSignal.take`).
      */
     function installSessionMotion() {
       if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
-      let current = ''
-      let frame = 0
+      if (typeof MutationObserver !== 'function') return () => {}
 
       const reduced = () => window.matchMedia !== undefined
         && window.matchMedia('(prefers-reduced-motion: reduce)').matches === true
 
-      /** The transcript identity: container plus its first row key. */
-      function keyOf() {
-        const content = document.querySelector('[data-conversation-content]')
-        if (content === null) return ''
-        const first = content.querySelector('[data-chat-flow-key], [data-chat-anchor-key], [data-chat-node-key]')
-        const id = first === null
-          ? ''
-          : (first.getAttribute('data-chat-flow-key')
-            ?? first.getAttribute('data-chat-anchor-key')
-            ?? first.getAttribute('data-chat-node-key')
-            ?? '')
-        return id
-      }
+      /** Anything the host marks on a conversation row. */
+      const ROWS = '[data-chat-flow-kind], [data-chat-flow-key], [data-chat-node-key], [data-chat-anchor-key]'
+      /** How long a switch may wait for its rows before the debt is dropped. */
+      const OWED_MS = 1200
 
-      function check() {
-        const next = keyOf()
-        if (next === current) return
-        const first = current === ''
-        current = next
-        // The very first observation is the page load, not a switch.
-        if (first || next === '') return
-        sessionSignal.notify()
-        if (reduced() || motionScale() === 0) return
-        const content = document.querySelector('[data-conversation-content]')
-        if (content === null || !hasAnimate()) return
+      /**
+       * The entrance owed to a switch whose rows are not in the same commit
+       * (history still loading, hero swapping in). Armed for one task: the
+       * callback that adds the rows plays it, before those rows are painted.
+       */
+      let owed = 0
+      let rowsSeen = false
+
+      const rowsIn = element => element !== null && element.querySelector(ROWS) !== null
+
+      function play(element) {
+        if (element === null || !element.isConnected) return
+        if (reduced() || motionScale() === 0 || !hasAnimate()) return
         // Translate only. Opacity on this subtree would (a) disable
         // backdrop-filter for every glass surface inside it and (b) promote the
         // whole transcript to a composited layer for 240ms; the slide alone is
         // enough and stays on the compositor.
-        safeAnimate(content, [
+        safeAnimate(element, [
           { translate: '0 10px' },
           { translate: '0 0' },
         ], { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'none' })
       }
 
-      frame = requestAnimationFrame(() => { frame = 0; check() })
-      const timer = window.setInterval(check, 500)
+      // One observer for the whole document: the container can survive the
+      // switch (its `data-conversation-session` changes) or be replaced with
+      // its session already set, and both have to be caught in the commit that
+      // produced them. It is cheap on purpose — the cached container is
+      // connected and no switch is owed, so a streaming batch costs one
+      // `isConnected` check here and nothing else.
+      const watcher = new MutationObserver(() => {
+        transcriptSignal.sync()
+        const fresh = transcriptSignal.take()
+        const element = transcriptSignal.current()
+        if (fresh !== null) {
+          owed = performance.now() + OWED_MS
+          rowsSeen = false
+        }
+        if (owed === 0) return
+        const rows = rowsIn(element)
+        if (rows && !rowsSeen) {
+          // The rows that make the new conversation readable are in this very
+          // batch: the entrance begins before they are ever painted.
+          owed = 0
+          rowsSeen = true
+          play(element)
+          return
+        }
+        if (rows) rowsSeen = true
+        else if (performance.now() > owed) owed = 0
+      })
+
+      // Page load is the baseline, not a switch.
+      transcriptSignal.sync()
+      rowsSeen = rowsIn(transcriptSignal.current())
+      try {
+        watcher.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['data-conversation-session'],
+        })
+      } catch {
+        return () => {}
+      }
       return () => {
-        if (timer !== 0) clearInterval(timer)
-        if (frame !== 0) cancelAnimationFrame(frame)
+        watcher.disconnect()
+        owed = 0
       }
     }
 
@@ -5871,7 +6096,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.6.3 active (18 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.0 active (18 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only
