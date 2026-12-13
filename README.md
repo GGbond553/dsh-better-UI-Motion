@@ -1,6 +1,28 @@
 # dsh-better-UI&Motion
 
-[English](README.en.md) · [更新日志](CHANGELOG.md) · [问题反馈](https://github.com/GGbond553/dsh-better-UI-Motion/issues) · [给我一个 Star](https://github.com/GGbond553/dsh-better-UI-Motion)
+<p align="center">
+  <img src="https://raw.githubusercontent.com/GGbond553/dsh-better-UI-Motion/main/assets/icon-256.png" width="84" height="84" alt="dsh-better-UI&Motion 图标">
+</p>
+
+<h3 align="center">DeepSeek Harness 的动效 + 玻璃材质层</h3>
+
+<p align="center">
+  新行从 0 高度长出 · 输出时视口持续跟随 · 发送只有一条时间线 · 零依赖 · 单文件 · 可逐项关闭
+</p>
+
+<p align="center">
+  <a href="https://github.com/GGbond553/dsh-better-UI-Motion/releases/latest"><img src="https://img.shields.io/github/v/release/GGbond553/dsh-better-UI-Motion?label=release&color=4D6BFE" alt="release"></a>
+  <img src="https://img.shields.io/badge/DSH-0.3.0-4D6BFE" alt="DSH">
+  <img src="https://img.shields.io/github/license/GGbond553/dsh-better-UI-Motion?color=4D6BFE" alt="license">
+  <a href="https://github.com/GGbond553/dsh-better-UI-Motion/stargazers"><img src="https://img.shields.io/github/stars/GGbond553/dsh-better-UI-Motion?color=4D6BFE" alt="stars"></a>
+</p>
+
+<p align="center">
+  <a href="README.en.md">English</a> ·
+  <a href="CHANGELOG.md">更新日志</a> ·
+  <a href="https://github.com/GGbond553/dsh-better-UI-Motion/issues">问题反馈</a> ·
+  <a href="https://github.com/GGbond553/dsh-better-UI-Motion">给我一个 Star</a>
+</p>
 
 **给 DeepSeek Harness 套上一层「会呼吸」的动效层。**
 
@@ -13,10 +35,28 @@
 > 本项目**主打动效**。玻璃输入框、光边这些材质是随动效一起给出的外观，
 > 不是项目的卖点；真正花时间打磨的是下面这一整套运动逻辑。
 
+## 30 秒版：它在修什么
+
+如果下面任意一条让你点头，这个插件就是给你的：
+
+| 你看到的 | 这里怎么处理 |
+|---|---|
+| 新回答「啪」地出现，或者先弹一下再收回 | 行从 **0 高度**沿可标定的曲线长出，首帧 0px、第二帧 1px |
+| 模型输出时视口跟着一顿一顿地跳 | 宿主的每次跳转被换成**视觉滑行**，输出期间持续跟随不停 |
+| 发送后对话整块跳 20–40px | 输入框收缩的每一像素都由占位补回来，**内容高度全程不变** |
+| 停在历史里发消息，被瞬移到底部 | 「发送时视口」三选一：平滑滑到底部 / 保持当前位置 / 直接到底部 |
+| 过程分组、工具卡、思考卡「瞬开瞬合」 | 高度动画 340ms 打开、260ms 收起，同一套缓动 |
+| 菜单、下拉、对话框硬切 | 200–260ms 入场、150ms 克隆退场 |
+| 界面能用，但看着像一张静态截图 | 一整套共用曲线 + 液态玻璃输入框（可单独关掉） |
+
+它**不换主题、不改模型、不碰会话数据**，只用宿主公开的 `data-*` / `role` 契约做动效；
+没有依赖、没有构建步骤，`client.js` 一个文件就是全部。
+
 ---
 
 ## 目录
 
+- [30 秒版：它在修什么](#30-秒版它在修什么)
 - [先看效果：它到底动了什么](#先看效果它到底动了什么)
 - [动效详解（核心）](#动效详解核心)
 - [为什么它看起来「顺」](#为什么它看起来顺)
@@ -26,6 +66,8 @@
 - [性能](#性能)
 - [兼容与降级](#兼容与降级)
 - [已知限制](#已知限制)
+- [常见问题（FAQ）](#常见问题faq)
+- [它是怎么被验证的](#它是怎么被验证的)
 - [反馈与贡献](#反馈与贡献)
 - [开发](#开发)
 - [许可](#许可)
@@ -294,14 +336,14 @@ https://github.com/GGbond553/dsh-better-UI-Motion
 或者用命令行安装预编译包（推荐，免去拉取整仓）：
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.2/dsh-better-ui-motion-1.2.2.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
 ```
 
 安装后**完全退出 DSH 再启动**（不是刷新页面）。首次启动会在控制台看到：
 
 ```
-[dsh-better-ui-motion] v1.2.2 module evaluated
-[dsh-better-ui-motion] v1.2.2 active (19 controllers)
+[dsh-better-ui-motion] v1.2.3 module evaluated
+[dsh-better-ui-motion] v1.2.3 active (19 controllers)
 ```
 
 ### 方式三：本地目录
@@ -444,6 +486,69 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
 
 ---
 
+## 常见问题（FAQ）
+
+**它和换主题的插件有什么区别？**
+不换主题、不改配色、不注入字体。它改的是**运动**：同一套控件、同一套排版，
+但每次出现、展开、收缩、跟随都有方向、有节奏、有终点。主题插件决定「长什么样」，
+这个插件决定「怎么动起来」。
+
+**会拖慢 DeepSeek Harness 吗？**
+实测每个回调 **≤0.3ms**，一次完整回合的批处理开销在 1ms 量级；所有写入都做整像素
+去重，跟不上像素的帧只花一次字符串比较。长对话里也不做每帧强制布局（行高测量
+80ms 节流、滚动比较 250ms 采样）。
+
+**支持哪些版本？**
+针对 DSH **0.3.0-rc.1** 的 DOM 契约开发。宿主改名一个锚点不会让界面坏掉：所有
+控制器都是「找不到就退化成不动」，不会抛错、不会留半截状态。
+
+**能只开一部分吗？**
+能。设置里有总开关、强度（0.5–1.5×）、七个分区开关（对话区 / 折叠 / 菜单浮层 /
+模型切换器 / 玻璃 / 对话行懒渲染），以及「发送时视口」三选一。全部即时生效并记住。
+
+**关掉或卸载会留下痕迹吗？**
+不会。关闭插件会移除样式表、所有 `data-dsm-*` 标记、全部监听器与观察器；动画中途
+卸载也会把残留的行高、遮罩、描边一起清掉，界面回到宿主原样。
+
+**为什么我这边看起来「没有动画」？**
+按顺序排查：① Windows/macOS 开了「减少动态效果」（插件会整体降级为静态外观）；
+② 设置里「动效总开关」或某个分区开关被关；③ 宿主刚升级、锚点变了（此时界面
+正常但不动，欢迎提 issue 并附 DSH 版本）；④ 插件被别的 bundle 顶掉（控制台里应当
+能看到 `[dsh-better-ui-motion] v1.2.3 active (19 controllers)`，没有这一行就是没装上）。
+
+**输入框的玻璃在 Windows 上有点糊？**
+`backdrop-filter` 依赖 GPU 合成。远程桌面、虚拟显卡或关闭硬件加速时会退化成
+半透明纯色——功能不变，只是没有真实模糊。设置里可以把「玻璃模糊」调低，
+或直接关掉玻璃外观、只保留动效。
+
+**和别的插件冲突吗？**
+它只读宿主公开的 `data-*` / `role` / `aria-*` 契约，不补丁构建产物、不改全局原型、
+不注册宿主已有的事件契约；与主题类、侧边栏类、工具类插件可以共存。
+
+**为什么不放截图？**
+没有真实渲染出来的图就不放。README 里所有时长都是实测数字，不是示意图。
+
+---
+
+## 它是怎么被验证的
+
+`client.js` 是单文件、没有构建步骤，所以每条断言都跑在「可控制的假 DOM / 假时钟
+上执行真实控制器」的脚本里，不需要浏览器：
+
+| 脚本 | 断言什么 |
+|---|---|
+| `scripts/smoke-apply.cjs` | 19 个控制器全部安装并全部可释放，不碰缺失 API |
+| `scripts/session-switch.cjs` | 会话切换的入场在**提交的那次回调里**开始，且不重播 |
+| `scripts/settings-render.cjs` | 设置页没有勾选框、7 个开关、展开面板 `0fr/1fr`、越界值被夹取 |
+| `scripts/row-stage.cjs` | 空行保持 0px；内容落下后逐帧 `0,1,2,4,…,38` 单调长到内容高度 |
+| `scripts/send-view.cjs` | 瞬移被拒→按 420ms 缓动落地；「保持位置」不动；发送结束一定落在底部 |
+
+另外，真实应用里的关键数字是**逐帧量出来的**：录屏 60fps、每帧比对位移
+（`正在等待输出` 那 6 次单帧 20–40px 的跳变就是这样做出的诊断），以及插件自带的
+发送现场诊断（`localStorage['dsh-better-ui-motion.diagnostic']`）。
+
+---
+
 ## 反馈与贡献
 
 - **遇到问题**：请到 [GitHub Issues](https://github.com/GGbond553/dsh-better-UI-Motion/issues)
@@ -459,15 +564,35 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
 
 ```bash
 node --check client.js          # 语法
-node scripts/smoke-apply.cjs    # DOM 垫片冒烟，期望 SMOKE_OK effects: 18 disposers: 18
+node scripts/smoke-apply.cjs    # DOM 垫片冒烟，期望 SMOKE_OK effects: 19 disposers: 19
+node scripts/session-switch.cjs # 会话切换入场时序，期望 SESSION_SWITCH_OK plays: 4
+node scripts/settings-render.cjs# 设置页结构，期望 SETTINGS_OK switches: 7
+node scripts/row-stage.cjs      # 行入场逐帧，期望 ROW_STAGE_OK first: 0 sliver: 0
+node scripts/send-view.cjs      # 发送时视口，期望 SEND_VIEW_OK ...
 node scripts/resource-count.cjs # 观察器/监听器计数
 ```
 
 `client.js` 是单文件客户端模块（宿主限制，不能拆多文件）；`index.js` 是空的
 Host 半边。样式表在 `client.js` 的 `§0`，控制器按 `§1–§9` 分节。
 
-修改后请在真实 DSH 里**完全退出再启动**验证——普通刷新会命中 Electron 缓存的
-index，插件的 boot rev 会失效。
+修改后最稳妥是在真实 DSH 里**完全退出再启动**验证；以 `link:` 方式安装时，窗口
+重载也会从磁盘重新加载 `client.js`（控制台里那行 `v1.2.3 module evaluated` 会再打
+一次）。从 GitHub / 市场安装的副本需要重新安装才会换版本。
+
+---
+
+## 关键词
+
+如果你正在搜下面这些词，这里大概就是你要找的：
+
+**平台/生态**：DeepSeek Harness 插件 · DSH 插件 · DSH bundle · DeepSeek Harness 美化 ·
+Electron 桌面客户端 UI 打磨 · 前端插件开发（Cordis 插件）·
+**动效本体**：对话流动画 · 消息气泡入场 · 行生长动画（从 0 高度）· 流式输出跟随滚动 ·
+发送动画 / 输入框收缩动画 · 过程分组与工具卡折叠动画 · 菜单与对话框进出场 ·
+模型切换器动画 · 缓动曲线（easing / spring / WAAPI / cubic-bezier）·
+**材质**：液态玻璃 · 玻璃拟态（liquid glass / glassmorphism）· 半透明输入框 · 光边流动 ·
+**工程**：零依赖 · 无构建步骤 · 可逐项关闭 · 逐帧性能优化（强制布局、合成层、
+`translate` 而非 `top`）· 降级安全（宿主改名即退化，不报错）。
 
 ---
 

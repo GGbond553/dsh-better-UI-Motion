@@ -1428,7 +1428,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.2 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.3 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -7222,7 +7222,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.2 active (19 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.3 active (19 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only

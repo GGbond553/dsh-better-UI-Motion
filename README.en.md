@@ -1,6 +1,28 @@
 # dsh-better-UI&Motion
 
-[中文](README.md) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/GGbond553/dsh-better-UI-Motion/issues) · [Star the repo](https://github.com/GGbond553/dsh-better-UI-Motion)
+<p align="center">
+  <img src="https://raw.githubusercontent.com/GGbond553/dsh-better-UI-Motion/main/assets/icon-256.png" width="84" height="84" alt="dsh-better-UI&Motion icon">
+</p>
+
+<h3 align="center">A motion + glass layer for DeepSeek Harness</h3>
+
+<p align="center">
+  Rows grow from zero height · the viewport keeps following · a send is one timeline · zero dependencies · one file · switchable per surface
+</p>
+
+<p align="center">
+  <a href="https://github.com/GGbond553/dsh-better-UI-Motion/releases/latest"><img src="https://img.shields.io/github/v/release/GGbond553/dsh-better-UI-Motion?label=release&color=4D6BFE" alt="release"></a>
+  <img src="https://img.shields.io/badge/DSH-0.3.0-4D6BFE" alt="DSH">
+  <img src="https://img.shields.io/github/license/GGbond553/dsh-better-UI-Motion?color=4D6BFE" alt="license">
+  <a href="https://github.com/GGbond553/dsh-better-UI-Motion/stargazers"><img src="https://img.shields.io/github/stars/GGbond553/dsh-better-UI-Motion?color=4D6BFE" alt="stars"></a>
+</p>
+
+<p align="center">
+  <a href="README.md">中文</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="https://github.com/GGbond553/dsh-better-UI-Motion/issues">Issues</a> ·
+  <a href="https://github.com/GGbond553/dsh-better-UI-Motion">Star the repo</a>
+</p>
 
 **A motion layer that makes DeepSeek Harness feel alive.**
 
@@ -12,10 +34,29 @@ transitions that have direction, rhythm and a settled end state.
 > **Motion is the point.** The frosted composer and light rim are part of the package, but they are
 > the surface, not the feature. The work went into the movement described below.
 
+## The 30-second version
+
+If any line below sounds familiar, this plugin is for you:
+
+| What you see | What happens here |
+|---|---|
+| New answers pop in, or bounce before they settle | Rows grow from **zero height** on a calibrated curve — 0px on the first frame, 1px on the second |
+| The viewport stutters while the model writes | Every hard jump of the host's follow becomes a **visual glide**; following never stops mid-answer |
+| A send shoves the transcript by 20–40px | Every pixel the composer gives back is paid by a placeholder, so the **content height never changes** |
+| Sending from history teleports you to the bottom | **Viewport on send**: glide to the bottom / stay where I am / jump, your choice |
+| Process groups and tool cards snap open and shut | Height opens over 340ms and closes over 260ms, one shared curve |
+| Menus, dropdowns and dialogs cut instead of arriving | 200–260ms entrances, 150ms cloned exits |
+| It works, but it looks like a static screenshot | One shared easing set plus a liquid-glass composer (switchable) |
+
+It does **not** reskin the app, change models or touch conversation data; it only animates through
+the contract the host publishes (`data-*` / `role`). No dependencies, no build step — `client.js`
+is the whole thing.
+
 ---
 
 ## Contents
 
+- [The 30-second version](#the-30-second-version)
 - [What changes](#what-changes)
 - [The motion, in detail](#the-motion-in-detail)
 - [Why it feels smooth](#why-it-feels-smooth)
@@ -25,6 +66,8 @@ transitions that have direction, rhythm and a settled end state.
 - [Performance](#performance)
 - [Compatibility and fallback](#compatibility-and-fallback)
 - [Known limits](#known-limits)
+- [FAQ](#faq)
+- [How it is verified](#how-it-is-verified)
 - [Feedback and contributions](#feedback-and-contributions)
 - [Development](#development)
 - [License](#license)
@@ -296,14 +339,14 @@ https://github.com/GGbond553/dsh-better-UI-Motion
 Or install the prebuilt package from a shell (avoids downloading the whole repository):
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.2/dsh-better-ui-motion-1.2.2.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
 ```
 
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.2.2 module evaluated
-[dsh-better-ui-motion] v1.2.2 active (19 controllers)
+[dsh-better-ui-motion] v1.2.3 module evaluated
+[dsh-better-ui-motion] v1.2.3 active (19 controllers)
 ```
 
 ### 3. Local directory
@@ -454,6 +497,73 @@ independently implemented):
 
 ---
 
+## FAQ
+
+**How is this different from a theme plugin?**
+It does not reskin anything: same theme, same colours, same fonts. It changes **motion** — how a
+thing arrives, opens, folds and follows. A theme decides what the app looks like; this decides how
+it moves.
+
+**Does it slow DeepSeek Harness down?**
+Measured at **≤0.3ms** per callback, with a full turn's batching in the region of 1ms. Height writes
+are rounded to whole pixels and skipped when the rounding did not change, and long transcripts are
+never re-laid-out per frame (row measurement is throttled to 80ms, the floor comparison to 250ms).
+
+**Which versions are supported?**
+It targets the DOM contract of DSH **0.3.0-rc.1**. A renamed anchor degrades to "no animation" —
+never an exception and never a half-written state.
+
+**Can I turn parts of it off?**
+Yes: a master switch, a speed scale (0.5–1.5×), seven per-surface switches (conversation, disclosure,
+overlays, model switcher, glass, lazy rows) and the "viewport on send" choice. All apply and persist
+immediately.
+
+**Does uninstalling leave anything behind?**
+No. Disabling removes the stylesheet, every `data-dsm-*` marker, listener and observer; disposing
+mid-animation clears the inline heights, masks and rims it owned, and the app returns to stock.
+
+**Why is nothing animating on my machine?**
+Check in order: ① the OS "reduce motion" setting (the plugin degrades to the static look);
+② the master or per-surface switch; ③ a host upgrade that moved an anchor (the UI works, nothing
+moves — please open an issue with your DSH version); ④ another bundle replaced the plugin
+(the console should say `[dsh-better-ui-motion] v1.2.3 active (19 controllers)`; no line means it
+is not loaded).
+
+**The glass looks blurry on Windows?**
+`backdrop-filter` needs GPU compositing. Over remote desktop, on a virtual GPU or with hardware
+acceleration disabled it degrades to a flat translucency — everything keeps working, there is just
+no real blur. Lower "Glass blur" or switch the glass off and keep the motion.
+
+**Will it conflict with other plugins?**
+It only reads the contract the host publishes (`data-*` / `role` / `aria-*`). It does not patch build
+artifacts, does not touch global prototypes and does not claim host events, so theme, sidebar and
+tooling plugins coexist with it.
+
+**Why are there no screenshots?**
+Because there is no real render behind them. Every duration in this document was measured, not
+drawn.
+
+---
+
+## How it is verified
+
+`client.js` is a single file with no build step, so every assertion runs the real controllers against
+a controllable fake DOM and a fake clock — no browser required:
+
+| Script | What it asserts |
+|---|---|
+| `scripts/smoke-apply.cjs` | All 19 controllers install and dispose, without touching a missing API |
+| `scripts/session-switch.cjs` | A session switch starts its entrance **inside the committing callback**, and never replays |
+| `scripts/settings-render.cjs` | No checkboxes, 7 switches, a `0fr/1fr` panel, out-of-range values clamped |
+| `scripts/row-stage.cjs` | An empty row stays at 0px; once filled it grows `0,1,2,4,…,38` monotonically to its content height |
+| `scripts/send-view.cjs` | The instant jump is refused and eased instead; `keep` does not move; a send always ends on the floor |
+
+The numbers in this document came from measuring the real app frame by frame (a 60fps screen
+recording compared frame to frame — that is how the six single-frame 20–40px jumps were found), plus
+the plugin's own send diagnostics in `localStorage['dsh-better-ui-motion.diagnostic']`.
+
+---
+
 ## Feedback and contributions
 
 - **Bugs and questions:** open a [GitHub Issue](https://github.com/GGbond553/dsh-better-UI-Motion/issues)
@@ -470,7 +580,11 @@ independently implemented):
 
 ```bash
 node --check client.js          # syntax
-node scripts/smoke-apply.cjs    # DOM shim smoke test; expect SMOKE_OK effects: 18 disposers: 18
+node scripts/smoke-apply.cjs    # DOM shim smoke test; expect SMOKE_OK effects: 19 disposers: 19
+node scripts/session-switch.cjs # session-switch ordering; expect SESSION_SWITCH_OK plays: 4
+node scripts/settings-render.cjs# settings page shape; expect SETTINGS_OK switches: 7
+node scripts/row-stage.cjs      # row entrance, frame by frame; expect ROW_STAGE_OK first: 0 sliver: 0
+node scripts/send-view.cjs      # viewport on send; expect SEND_VIEW_OK ...
 node scripts/resource-count.cjs # observer/listener counts
 ```
 
@@ -478,8 +592,26 @@ node scripts/resource-count.cjs # observer/listener counts
 files); `index.js` is an empty Host half. The stylesheet lives in `§0`; controllers are grouped in
 `§1–§9`.
 
-After a change, verify in a real DSH with a **full quit and restart** — a page refresh can hit the
-Electron-cached index and invalidate the plugin's boot revision.
+After a change, the safest check is a real DSH with a **full quit and restart**. When the plugin is
+installed with `link:` a window reload also re-reads `client.js` from disk (the
+`v1.2.3 module evaluated` line appears again in the console); a copy installed from GitHub or the
+market has to be reinstalled to change version.
+
+---
+
+## Keywords
+
+If you are searching for any of these, this is probably the repo you want:
+
+**Platform**: DeepSeek Harness plugin · DSH plugin · DSH bundle · DeepSeek Harness UI ·
+Electron desktop client polish · Cordis plugin development ·
+**Motion**: conversation motion · message bubble entrance · row growth from zero height ·
+streaming scroll follow · send animation · composer collapse · process group and tool card
+disclosure heights · menu and dialog entrances · model switcher motion · easing curves
+(`cubic-bezier`, spring, WAAPI) ·
+**Material**: liquid glass · glassmorphism · translucent composer · rim sweep ·
+**Engineering**: zero dependencies · no build step · per-surface switches · frame-level performance
+(forced layout, compositor layers, `translate` over `top`) · degrade-safe against host renames.
 
 ---
 
