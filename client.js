@@ -930,11 +930,19 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
          * surface; the animation carries its own start state, so nothing is
          * painted before it starts and nothing lingers after it ends.
          */
-        enter(element, from, options, cleanup) {
+        enter(element, from, options, cleanup, behavior) {
           if (disposed || element === null) return null
+          // Glass surfaces must not be faded through an ancestor opacity: any
+          // opacity < 1 on the ancestor disables backdrop-filter for the whole
+          // subtree, so the glass vanishes during the animation and flashes in
+          // at the end. Those callers pass { fade: false } and animate travel
+          // and scale only.
+          const fade = behavior === undefined || behavior.fade !== false
           const start = { opacity: 0, translate: '0 0', scale: 1 }
           if (from !== undefined) Object.assign(start, from)
-          return this.play(element, [start, { opacity: 1, translate: '0 0', scale: 1 }], options, cleanup)
+          const end = { opacity: 1, translate: '0 0', scale: 1 }
+          if (!fade) { delete start.opacity; delete end.opacity }
+          return this.play(element, [start, end], options, cleanup)
         },
         /** Cancel everything this engine started. Safe to call twice. */
         dispose() {
@@ -1187,7 +1195,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.5.0 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.5.1 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -2681,11 +2689,27 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       const entered = new WeakSet()
       let observer = null
       let scanFrame = 0
+      /**
+       * A portaled surface can be re-created by React while it is opening; the
+       * WeakSet cannot see the new node, so a rect/time window stops the same
+       * card from playing its entrance twice.
+       */
+      let lastSurface = { rect: null, at: 0 }
 
       const off = () => motionOff() || overlaysOff() || isReduced(reduce)
 
       function options(duration, easing) {
         return { duration: duration * motionScale(), easing, fill: 'none' }
+      }
+
+      function recentlyPlayed(element) {
+        if (lastSurface.rect === null || performance.now() - lastSurface.at > 500) return false
+        try {
+          const rect = element.getBoundingClientRect()
+          const previous = lastSurface.rect
+          return !(rect.right < previous.left || rect.left > previous.right
+            || rect.bottom < previous.top || rect.top > previous.bottom)
+        } catch { return false }
       }
 
       function enter(element) {
@@ -2697,20 +2721,29 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (element.closest('[data-dsm-model-menu]') !== null) return
         if (element.matches('[role="menu"]')
           && element.closest('[style*="--dsh-model-anchor"]') !== null) return
+        // Never stack on top of an animation another layer already owns. The
+        // check is cheap here (only portaled surfaces, not transcript rows).
+        try {
+          if (typeof element.getAnimations === 'function' && element.getAnimations().length > 0) return
+          if (getComputedStyle(element).animationName !== 'none') return
+        } catch { /* style unavailable */ }
+        if (recentlyPlayed(element)) return
+        try { lastSurface = { rect: element.getBoundingClientRect(), at: performance.now() } } catch { /* ignore */ }
         if (element.matches('[role="tooltip"]')) {
-          engine.enter(element, undefined, options(130, 'cubic-bezier(0.32, 0.72, 0, 1)'))
+          engine.enter(element, { translate: '0 4px' },
+            options(120, 'cubic-bezier(0.32, 0.72, 0, 1)'), undefined, { fade: false })
           return
         }
         if (element.matches('[role="dialog"], [role="alertdialog"]')) {
           engine.enter(element, { translate: '0 10px', scale: 0.96 },
-            options(340, 'cubic-bezier(0.22, 1, 0.36, 1)'))
+            options(260, 'cubic-bezier(0.22, 1, 0.36, 1)'), undefined, { fade: false })
           return
         }
         // menu / listbox: anchored from its top edge.
         element.style.transformOrigin = '50% 0'
         engine.enter(element, { translate: '0 6px', scale: 0.97 },
-          options(230, 'cubic-bezier(0.22, 1, 0.36, 1)'),
-          () => { element.style.removeProperty('transform-origin') })
+          options(200, 'cubic-bezier(0.22, 1, 0.36, 1)'),
+          () => { element.style.removeProperty('transform-origin') }, { fade: false })
       }
 
       /** Enter everything currently on screen without animating (first bind). */
@@ -2807,8 +2840,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function enterPanel(element) {
         if (element === null || reduce !== null && reduce.matches) return
-        safeAnimate(element, 
-          [{ opacity: 0.35, translate: '10px 0' }, { opacity: 1, translate: '0 0' }],
+        safeAnimate(element,
+          [{ translate: '10px 0' }, { translate: '0 0' }],
           { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
         )
       }
@@ -2839,7 +2872,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Large panels (whole conversation pages) are too costly to deep-clone;
         // skip the exit frame instead of stuttering. Applies also to the
         // disconnected-panel path, which previously bypassed the cap.
-        if (source.querySelectorAll('*').length > 1500) return
+        if (source.querySelectorAll('*').length > 600) return
+        // Cloning media duplicates decoders, and cloning glass surfaces would
+        // both pay for the backdrop twice and flash when the clone fades out.
+        if (source.querySelector('video, canvas, iframe') !== null) return
+        if (source.querySelector('[data-composer-card], [data-message-bubble]') !== null) return
         const clone = source.cloneNode(true)
         clone.removeAttribute('id')
         clone.removeAttribute('data-dsm-model-menu')
@@ -2867,7 +2904,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const animation = safeAnimate(
           clone,
           [{ opacity: 1, translate: '0 0', scale: 1 }, { opacity: 0, translate: '0 6px', scale: 0.98 }],
-          { duration: 170, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+          { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
         )
         if (animation === null) {
           clone.remove()
@@ -4334,8 +4371,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Cap the visual lag: beyond a few hundred pixels the virtualizer may
         // have unmounted the rows the old position would show.
         glideOffset = Math.min(360, glideOffset + delta)
-        applyGlide()
+        // One style write per frame: the first event applies immediately (so
+        // the jump is masked before paint), later events only add to the
+        // offset and the running frame picks them up.
         if (glideFrame === 0) {
+          applyGlide()
           glideLast = 0
           glideFrame = requestAnimationFrame(glideStep)
         }
@@ -4586,7 +4626,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
                   duration: 220 * motionScale(),
                   easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
                   fill: 'none',
-                })
+                }, undefined, { fade: false })
               }
               PERF.trace('dom.add', node.tagName.toLowerCase()
                 + (node.getAttribute('data-chat-flow-kind') ? ':' + node.getAttribute('data-chat-flow-kind') : ''))
@@ -5505,11 +5545,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (reduced() || motionScale() === 0) return
         const content = document.querySelector('[data-conversation-content]')
         if (content === null || !hasAnimate()) return
-        // Composited properties only: opacity and translate never force a
-        // re-layout of a transcript this large.
+        // Translate only. Opacity on this subtree would (a) disable
+        // backdrop-filter for every glass surface inside it and (b) promote the
+        // whole transcript to a composited layer for 240ms; the slide alone is
+        // enough and stays on the compositor.
         safeAnimate(content, [
-          { opacity: 0, translate: '0 10px' },
-          { opacity: 1, translate: '0 0' },
+          { translate: '0 10px' },
+          { translate: '0 0' },
         ], { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'none' })
       }
 
@@ -5531,7 +5573,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.5.0 active (18 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.5.1 active (18 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only

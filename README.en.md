@@ -39,11 +39,11 @@ In one line: **new content grows in; old content folds back.**
 |---|---|
 | Sending a message | The draft text slides out of the card on a curve, the card collapses exactly once, and the answer grows from zero height |
 | Expanding a process/tool/thinking group | Height opens over 340ms and closes over 260ms instead of snapping |
-| Menus, dialogs, tooltips | Fade in with a slight lift/scale; a 170ms clone fades out on close |
+| Menus, dialogs, tooltips | Lift/scale in without a fade (a fade would kill glass blur); a 150ms clone fades out on close |
 | Switching models | The label swaps with a 2.5px blur-and-rise, rows stagger in, the selection pops a check |
 | Any control | Hover, focus, press and state colours share one curve, with a small spring on press |
 | Waiting for the first token | A breathing placeholder row appears and leaves when output starts |
-| Switching sessions | The transcript fades and lifts 240ms on the compositor, without reflowing a long chat |
+| Switching sessions | The transcript lifts 240ms on the compositor (translate only, no whole-tree fade) |
 | Returning to a running conversation | Detects the live turn, adopts its tail row and keeps following and growing it; history is not replayed |
 
 Every duration is multiplied by a single scale setting; reducing system motion keeps the static
@@ -72,8 +72,9 @@ rate curve calibrated to **660ms of total travel**:
   one forced layout per batch. Height is written every 32ms; re-measurement is throttled to 80ms.
 - Playback is limited to an active turn (plus a 4-second tail window for files-changed and action
   rows). Loading history or paging up never replays entrances.
-- Each row also fades in over 220ms from 8px below (6px from the right for user rows, 6px from the
-  left for other rows) and scales from 0.985 to 1.
+- Each row also moves in over 220ms from 8px below (6px from the right for user rows, 6px from the
+  left for other rows) and scales from 0.985 to 1. It does **not** fade: an ancestor opacity below
+  1 disables `backdrop-filter`, which would break the glass bubble during the entrance.
 
 ### 2. Disclosures that ease
 
@@ -122,13 +123,14 @@ Process groups, tool cards, reasoning cards, context-injection rows and the whol
 
 | Overlay | Enter | Exit |
 |---|---|---|
-| Tooltip | 130ms fade | 170ms clone fade |
-| Menu / listbox | 230ms fade + 6px rise + 0.97 scale | 170ms clone fade |
-| Dialog / alertdialog | 340ms fade + 10px rise + 0.96 scale | 170ms clone fade |
-| Settings panel / right panel | 220ms fade + 10px shift | 170ms clone fade |
+| Tooltip | 120ms 4px rise (no fade) | 150ms clone fade |
+| Menu / listbox | 200ms 6px rise + 0.97 scale (no fade) | 150ms clone fade |
+| Dialog / alertdialog | 260ms 10px rise + 0.96 scale (no fade) | 150ms clone fade |
+| Settings panel / right panel | 220ms 10px shift (no fade) | 150ms clone fade |
 
 Exits use a ghost clone: a fixed-position, `inert`, non-interactive copy of the unmounting node
-animates out and is removed; panels above 1500 descendants skip the clone.
+animates out and is removed; panels above 600 descendants, containing media, or containing a
+glass composer/bubble skip the clone.
 
 ### 7. Controls share one curve
 
@@ -146,7 +148,7 @@ them would reflow the whole transcript.
   scroll position and only turns the host's follow into a visible glide during a live turn (see
   the next section). A reader who scrolls away is left alone.
 - **Todo and dock panels:** 330ms height animation, one animation per element.
-- **Session switch:** 240ms `opacity + translateY` on the compositor, no reflow of long histories.
+- **Session switch:** 240ms `translateY` on the compositor (no whole-tree fade), no reflow of long histories.
 
 ### 9. While the model writes: continuous follow, no stop at the floor
 
@@ -181,20 +183,20 @@ context-injection row appears, or a review/analysis notice takes over; a 90-seco
 | Surface | Duration | Curve / mechanism |
 |---|---|---|
 | Row stage height | 660ms calibrated | exponential rate law + 32ms write batches |
-| Row fade + lift | 220ms | `cubic-bezier(0.22,1,0.36,1)` |
+| Row move + scale | 220ms | `cubic-bezier(0.22,1,0.36,1)` |
 | Disclosure open / close | 340 / 260ms | same, WAAPI |
 | Draft text lift | 280ms | same |
 | Composer collapse | 200ms | same |
 | Composer typing growth | 200ms | same (grow only) |
 | Control colour / scale | 130 / 230ms | `ease-soft` / `ease-spring` |
-| Menu / dialog / tooltip enter | 230 / 340 / 130ms | `ease-out` |
-| Menu ghost exit | 170ms | `ease-out` |
+| Menu / dialog / tooltip enter | 200 / 260 / 120ms | `ease-out` |
+| Menu ghost exit | 150ms | `ease-out` |
 | Model label swap | 260ms (25ms stagger) | `ease-out` |
 | Model dropdown / rows / check | 230 / 18ms / 340ms | `ease-out` / `ease-spring` |
 | Live smooth follow | ~250ms settle | 90ms time constant, for the whole turn |
 | Tail row keeps growing | 660ms calibrated | clamp retained until the turn ends |
 | Back to bottom | 420ms | easeInOutCubic |
-| Session switch | 240ms | `ease-out` (compositor) |
+| Session switch | 240ms | `ease-out` (translate only, compositor) |
 | Todo / dock panel | 330ms | `ease-out` |
 | First-token pulse | 1400ms loop | `ease-in-out` |
 
@@ -248,14 +250,14 @@ https://github.com/GGbond553/dsh-better-UI-Motion
 Or install the prebuilt package from a shell (avoids downloading the whole repository):
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.5.0/dsh-better-ui-motion-1.5.0.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.5.1/dsh-better-ui-motion-1.5.1.tgz
 ```
 
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.5.0 module evaluated
-[dsh-better-ui-motion] v1.5.0 active (18 controllers)
+[dsh-better-ui-motion] v1.5.1 module evaluated
+[dsh-better-ui-motion] v1.5.1 active (18 controllers)
 ```
 
 ### 3. Local directory
@@ -310,7 +312,10 @@ Changes apply immediately and persist. "Restore defaults" resets everything.
 
 - The plugin's own callbacks measure **≤0.3ms**; a full turn of row-stage batches costs 2.6–6.8ms.
 - The smooth follow only runs inside a live turn: one rAF write on a 90ms time constant, no
-  layout reads, stopped and handed back to the host at turn end.
+  layout reads, one write per frame, stopped and handed back to the host at turn end.
+- Overlay entrances are travel/scale only, never opacity through a glass ancestor; exit clones
+  are capped at 600 nodes / media / glass; an entrance yields to a host animation and does not
+  replay the same surface within 500ms.
 - Most of the remaining long frames (70–200ms) come from React re-renders and full-page layout, not
   from the plugin; read/write separation, throttling and event-driven pinning keep the forced layout
   count minimal.
@@ -342,7 +347,25 @@ Changes apply immediately and persist. "Restore defaults" resets everything.
   larger jumps settle instantly.
 - History loads, paging up and returning to an old session do not replay entrances, by design.
 - The reasoning pane and the model menu's search field keep the host's native look.
-- Very large overlays (>1500 descendants) skip the exit clone to avoid a deep copy stall.
+- Very large overlays (>600 descendants), panels containing media, or panels containing a glass
+  composer/bubble skip the exit clone, avoiding a deep copy and a second glass sample.
+- No opacity entrance on a glass ancestor: opacity below 1 disables `backdrop-filter`, so rows,
+  overlays and the session switch animate travel/scale only.
+
+---
+
+## References and thanks
+
+This release borrows performance and glass-safety ideas from two community projects (ideas only,
+independently implemented):
+
+- [dsh-better-motion](https://www.npmjs.com/package/dsh-better-motion) (MIT): transform/translate-only
+  card entrances, never fading through a glass ancestor, yielding to host-owned animations, and a
+  rect/time window that stops a re-created portal from replaying.
+- [dsh-motion-complete](https://github.com/YUXI-Dev/dsh-motion-plugin) (MIT): the MiMo-derived
+  120/180/200ms motion tokens and the enter-slow/exit-fast discipline; this release tightens overlay
+  entrances to 120/200/260ms and exits to 150ms. It patches host build artifacts, which this plugin
+  deliberately does not do.
 
 ---
 
