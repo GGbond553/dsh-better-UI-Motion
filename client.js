@@ -1212,7 +1212,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.6.2 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.6.3 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -2209,7 +2209,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (markedMenu !== null && markedMenu !== menu) markedMenu.removeAttribute('data-dsm-model-menu')
         menu.setAttribute('data-dsm-model-menu', '')
         markedMenu = menu
-        enterMenu(menu)
+        // A collapsed trigger owns no entrance. The menu can still be mounted
+        // for the frame or two it takes React to unmount it, and playing the
+        // 230ms lift on a card that is on its way out re-showed it — a second
+        // flash on top of the exit ghost.
+        if (trigger.getAttribute('aria-expanded') !== 'false') enterMenu(menu)
         setupEffort(menu)
       }
 
@@ -2833,7 +2837,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         return () => {}
       }
       const reduce = reducedMotionQuery()
-      const OVERLAY = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [data-dsm-model-menu]'
+      // `[data-menu-popup]` is the primitives' menu surface when it carries a
+      // search box: that variant renders no role at all, so a role-only list
+      // left every searchable dropdown (the sidebar's More among them) with no
+      // exit frame while the plain ones had one.
+      const OVERLAY = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], '
+        + '[data-menu-popup], [data-dsm-model-menu]'
       const ghosts = new Set()
 
       function visibleOverlays() {
@@ -2843,7 +2852,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           !element.hasAttribute('data-dsm-ghost')
           && !element.hasAttribute('inert')
           && !ghosts.has(element)
-          && element.getClientRects().length > 0)
+          && element.getClientRects().length > 0
+          // Only the outermost surface of a nest: one exit frame per card.
+          && (element.parentElement === null
+            || element.parentElement.closest(OVERLAY) === null))
       }
 
       /** The settings panel lives in the left column; find its visible box. */
@@ -2946,59 +2958,86 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         animation.oncancel = finish
       }
 
+      /**
+       * Surfaces a gesture may be about to close, with the box they had.
+       *
+       * The press does not say *when* a surface leaves: an outside press closes
+       * on `pointerdown`, a trigger toggle closes on `click`, and a selection can
+       * close a frame later. Cloning on the press therefore painted a fading copy
+       * on top of a card that was still fully opaque, and the real card then
+       * vanished out from under it — the flash on "click the trigger again".
+       * Remembering the box and cloning when the node is actually removed is both
+       * later and exact, and it needs no guess about which of those paths ran.
+       */
+      const pending = new Map()
+      const PENDING_MS = 700
+
+      /** Remember every surface on screen while the gesture is still unresolved. */
+      function rememberSurfaces() {
+        const now = performance.now()
+        for (const [element, entry] of pending) {
+          if (now - entry.at > PENDING_MS) pending.delete(element)
+        }
+        for (const element of visibleOverlays()) {
+          if (!pending.has(element)) {
+            pending.set(element, { rect: element.getBoundingClientRect(), at: now })
+          }
+        }
+      }
+
+      /** Clone a remembered surface the moment it is removed, and only then. */
+      function flushPending() {
+        for (const [element, entry] of [...pending]) {
+          if (element.isConnected) continue
+          pending.delete(element)
+          ghost(element, entry.rect)
+        }
+      }
+
+      // Removal, not the press, is the signal. A dialog that ignores an outside
+      // press, a menu that stays open after a pick, and a drilled pane that only
+      // changed panes are all still connected here and cost nothing.
+      const removal = new MutationObserver(records => {
+        if (pending.size === 0) return
+        for (const record of records) {
+          if (record.removedNodes.length === 0) continue
+          flushPending()
+          return
+        }
+      })
+
       function onPointerDown(event) {
         const target = event.target
         if (!(target instanceof Element)) return
+        // Every surface on screen may be about to leave; the observer decides.
+        rememberSurfaces()
         // Switching the right-hand page from the left column: snapshot the
-        // leaving panel, then ease the arriving one in.
+        // leaving panel, then ease the arriving one in. The panel is replaced
+        // rather than removed, so a removal never fires for it.
         if (target.closest('[data-slot="sidebar"]') !== null) schedulePanelSwitch()
         const trigger = target.closest('button, [role="button"], a')
-        if (trigger !== null) {
-          const label = `${trigger.getAttribute('aria-label') ?? ''} ${trigger.getAttribute('title') ?? ''} ${trigger.textContent ?? ''}`
-          if (/settings|设置/i.test(label)) {
-            const panel = settingsPanel()
-            if (panel !== null) {
-              ghost(panel)
-              return
-            }
-          }
-        }
-        // A selection row closes its menu; keep the closing frame.
-        const row = target.closest('[role="menuitemradio"], [role="option"]')
-        if (row !== null) {
-          if (row.closest('[data-dsm-effort-track]') !== null) return
-          const menu = row.closest(OVERLAY)
-          if (menu !== null) ghost(menu)
-          return
-        }
-        // A dialog's own close/cancel control.
-        const dialog = target.closest('[role="dialog"], [role="alertdialog"]')
-        if (dialog !== null) {
-          const button = target.closest('button')
-          if (button !== null) {
-            const label = `${button.getAttribute('aria-label') ?? ''} ${button.getAttribute('title') ?? ''} ${button.textContent ?? ''}`
-            if (/close|cancel|dismiss|关闭|取消/i.test(label)) ghost(dialog)
-          }
-          return
-        }
-        // Outside press: every open menu, including nested submenus.
-        for (const overlay of visibleOverlays()) {
-          if (overlay.contains(target)) continue
-          if (overlay.matches('[role="dialog"], [role="alertdialog"]')) continue
-          ghost(overlay)
-        }
+        if (trigger === null) return
+        const label = `${trigger.getAttribute('aria-label') ?? ''} ${trigger.getAttribute('title') ?? ''} ${trigger.textContent ?? ''}`
+        if (!/settings|设置/i.test(label)) return
+        const panel = settingsPanel()
+        if (panel !== null) ghost(panel)
       }
 
       function onKeyDown(event) {
         if (event.key !== 'Escape') return
-        for (const overlay of visibleOverlays()) ghost(overlay)
+        // Escape either backs a drilled pane out or closes; the removal observer
+        // tells the two apart, so nothing is cloned on the keypress itself.
+        rememberSurfaces()
       }
 
       document.addEventListener('pointerdown', onPointerDown, true)
       document.addEventListener('keydown', onKeyDown, true)
+      removal.observe(document.body, { childList: true, subtree: true })
       return () => {
         document.removeEventListener('pointerdown', onPointerDown, true)
         document.removeEventListener('keydown', onKeyDown, true)
+        removal.disconnect()
+        pending.clear()
         if (panelFrame !== 0) cancelAnimationFrame(panelFrame)
         panelFrame = 0
         for (const clone of ghosts) clone.remove()
@@ -5832,7 +5871,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.6.2 active (18 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.6.3 active (18 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only

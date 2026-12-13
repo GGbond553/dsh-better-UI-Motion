@@ -270,14 +270,14 @@ https://github.com/GGbond553/dsh-better-UI-Motion
 或者用命令行安装预编译包（推荐，免去拉取整仓）：
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.6.2/dsh-better-ui-motion-1.6.2.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.6.3/dsh-better-ui-motion-1.6.3.tgz
 ```
 
 安装后**完全退出 DSH 再启动**（不是刷新页面）。首次启动会在控制台看到：
 
 ```
-[dsh-better-ui-motion] v1.6.2 module evaluated
-[dsh-better-ui-motion] v1.6.2 active (18 controllers)
+[dsh-better-ui-motion] v1.6.3 module evaluated
+[dsh-better-ui-motion] v1.6.3 active (18 controllers)
 ```
 
 ### 方式三：本地目录
@@ -386,6 +386,10 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
 - 玻璃祖先上不做 `opacity` 入场：`opacity < 1` 会让 `backdrop-filter` 失效，
   所以行、浮层、会话切换一律只做位移/缩放。
 - 行的入场只有横向 6px：纵向交给高度曲线，两者不再叠加（叠加就是「弹」）。
+- 模型下拉里点进插件自带的 `detail` 面板（例如「智能体团队协作」）后，**没有
+  「返回上一级」控件**，只能用 `Escape` / `Shift+Tab` 退回根菜单。这是宿主的
+  面板 API 缺口（`ModelMenuControls` 只有 `locked` / `dismiss` / `reportFailure`，
+  没有 `back`），插件不接管，也不伪造一个返回键。
 
 ---
 

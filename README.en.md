@@ -268,14 +268,14 @@ https://github.com/GGbond553/dsh-better-UI-Motion
 Or install the prebuilt package from a shell (avoids downloading the whole repository):
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.6.2/dsh-better-ui-motion-1.6.2.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.6.3/dsh-better-ui-motion-1.6.3.tgz
 ```
 
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.6.2 module evaluated
-[dsh-better-ui-motion] v1.6.2 active (18 controllers)
+[dsh-better-ui-motion] v1.6.3 module evaluated
+[dsh-better-ui-motion] v1.6.3 active (18 controllers)
 ```
 
 ### 3. Local directory
@@ -390,6 +390,10 @@ Changes apply immediately and persist. "Restore defaults" resets everything.
   overlays and the session switch animate travel/scale only.
 - A row's entrance is horizontal-only (6px). The vertical axis belongs to the growth curve; stacking
   both is what reads as a bounce.
+- Drilling into a plugin-owned `detail` pane inside the model dropdown (for example "Agent Teams")
+  leaves **no "back" control**; only `Escape` / `Shift+Tab` return to the root menu. That is a gap in
+  the host's pane API — `ModelMenuControls` exposes `locked` / `dismiss` / `reportFailure` and no
+  `back` — so the plugin neither takes it over nor fakes a back button.
 
 ---
 
