@@ -68,13 +68,20 @@ rate curve calibrated to **660ms of total travel**:
   at the end does not jump.
 - Cropping is done with a `mask-image` gradient: boxes over 100px get a 25px bottom fade that
   eases in over 150ms and out over 220ms.
-- New rows are queued and flushed in one animation frame: all reads first, then all writes, at most
-  one forced layout per batch. Height is written every 32ms; re-measurement is throttled to 80ms.
+- New rows are queued and clamped **inside the mutation callback itself**: all reads first, then all
+  writes, at most one forced layout per batch. That callback is a microtask, so wherever the host
+  inserts the DOM — a normal task, its own rAF, a `ResizeObserver` callback — the clamp still lands
+  before the next paint. It never paints one frame at full height and collapses afterwards; that one
+  frame is the whole of the "new row bounces" symptom. Height is written every 32ms; re-measurement
+  is throttled to 80ms.
 - Playback is limited to an active turn (plus a 4-second tail window for files-changed and action
   rows). Loading history or paging up never replays entrances.
-- Each row also moves in over 220ms from 8px below (6px from the right for user rows, 6px from the
-  left for other rows) and scales from 0.985 to 1. It does **not** fade: an ancestor opacity below
-  1 disables `backdrop-filter`, which would break the glass bubble during the entrance.
+- Each row also settles **horizontally** over 220ms: 6px from the right for user rows, 6px from the
+  left for every other row. The vertical offset and the scale are gone — the growth curve already
+  owns the vertical axis, and an extra 8px rise plus a 0.985→1 scale put three vertical trajectories
+  on the same content, finishing on different clocks. That combination is what reads as a bounce. It
+  does **not** fade either: an ancestor opacity below 1 disables `backdrop-filter`, which would break
+  the glass bubble during the entrance.
 
 ### 2. Disclosures that ease
 
@@ -91,14 +98,23 @@ Process groups, tool cards, reasoning cards, context-injection rows and the whol
 ### 3. Sending is one timeline, not three animations
 
 1. **Text lift (280ms):** the draft is cloned and slides up out of the card on
-   `cubic-bezier(0.22,1,0.36,1)`, following the card rectangle every frame.
+   `cubic-bezier(0.22,1,0.36,1)`. The clone follows the card's top edge with a second animation on
+   the same curve instead of reading two rectangles per frame.
 2. **Pin the card:** the input area is pinned at its pre-send height before commit, so the commit
    frame is never painted smaller.
 3. **Wait for the draft to clear:** the host may clear the editor asynchronously. The plugin waits
    for the draft to actually become empty (800ms cap) before collapsing — this is the fix for the
    "input snaps" bug.
-4. **One collapse (200ms):** the card returns to one line while an invisible bridge spacer absorbs
-   the exact distance, so the answer arriving underneath does not make the page jump.
+4. **One collapse (200ms), started after the commit is laid out.** The commit frame re-lays out the
+   whole transcript (and on the first send of a session mounts the entire views subtree); a 200ms
+   animation started inside it only gets two or three frames rendered. The pin holds the pre-send
+   height, so waiting two frames is invisible.
+5. **The spacer lives inside the seat, not above it.** The composer seat is the last flex item of the
+   scroll content, its height is published as the host's inherited `--dsh-composer-height`, and the
+   host observes it with two `ResizeObserver`s. Growing the spacer inside the seat keeps the seat's
+   height constant for the whole animation, so that entire host chain — property recalc, transcript
+   re-measure, scroll re-landing — stays quiet. The spacer moves out to the seat's parent in one step
+   when the collapse settles, so the host pays exactly once.
 
 ### 4. A composer that responds
 
@@ -183,10 +199,10 @@ context-injection row appears, or a review/analysis notice takes over; a 90-seco
 | Surface | Duration | Curve / mechanism |
 |---|---|---|
 | Row stage height | 660ms calibrated | exponential rate law + 32ms write batches |
-| Row move + scale | 220ms | `cubic-bezier(0.22,1,0.36,1)` |
+| Row horizontal settle | 220ms | `cubic-bezier(0.22,1,0.36,1)` |
 | Disclosure open / close | 340 / 260ms | same, WAAPI |
 | Draft text lift | 280ms | same |
-| Composer collapse | 200ms | same |
+| Composer collapse | 200ms | same (starts after the commit is laid out) |
 | Composer typing growth | 200ms | same (grow only) |
 | Control colour / scale | 130 / 230ms | `ease-soft` / `ease-spring` |
 | Menu / dialog / tooltip enter | 200 / 260 / 120ms | `ease-out` |
@@ -206,11 +222,13 @@ context-injection row appears, or a review/analysis notice takes over; a 90-seco
 
 Animation is easy; not jittering, not stuttering and not fighting the user is the hard part:
 
-1. **Layout reads and writes are separated.** One frame reads every measurement, then writes; the
+1. **Layout reads and writes are separated.** One batch reads every measurement, then writes; the
    growth phase writes height every 32ms and re-measures on an 80ms throttle. A send that used to
    queue 160 candidates at 40ms per frame now forces at most one layout per batch.
 2. **No new layout is created.** The row stage animates `max-height` and crops with a mask; margins,
-   sticky positioning and the host's layout stay identical.
+   sticky positioning and the host's layout stay identical. The send timeline no longer contains a
+   single per-frame rectangle read either: the draft clone, the card collapse and the bridge spacer
+   share one 200ms curve, and every motion is a `translate`/`height` animation.
 3. **Measuring never lifts the clamp.** `scrollHeight` is read while the row is still clamped, so
    the transcript never grows for a frame and scroll readers never get bounced.
 4. **Animations have owners and verify identity.** One animation per element; finish and cancel both
@@ -250,14 +268,14 @@ https://github.com/GGbond553/dsh-better-UI-Motion
 Or install the prebuilt package from a shell (avoids downloading the whole repository):
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.5.1/dsh-better-ui-motion-1.5.1.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.6.2/dsh-better-ui-motion-1.6.2.tgz
 ```
 
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.5.1 module evaluated
-[dsh-better-ui-motion] v1.5.1 active (18 controllers)
+[dsh-better-ui-motion] v1.6.2 module evaluated
+[dsh-better-ui-motion] v1.6.2 active (18 controllers)
 ```
 
 ### 3. Local directory
@@ -319,6 +337,12 @@ Changes apply immediately and persist. "Restore defaults" resets everything.
 - Most of the remaining long frames (70–200ms) come from React re-renders and full-page layout, not
   from the plugin; read/write separation, throttling and event-driven pinning keep the forced layout
   count minimal.
+- The send path is written to force **zero** layouts: the draft clone follows the card with a
+  same-curve `translate` animation (it used to read two rectangles per frame, i.e. two forced layouts
+  per frame for 280ms), the card observer uses its own `ResizeObserver` record instead of re-reading
+  the box, the scroll handler stops recomputing "am I at the bottom" while a collapse owns the
+  viewport, and the bridge spacer rides the same clock instead of being written from the observer
+  every frame.
 - The built-in sampler is off by default. Run `__dsmPerf.enable()` in the console, send a message,
   and read the timing table, layout-read counts, long-frame attribution and decision trace.
   `__dsmPerf.flush()` prints on demand; `__dsmPerf.disable()` stops it.
@@ -331,6 +355,19 @@ Changes apply immediately and persist. "Restore defaults" resets everything.
   (`data-*`, `role`, `aria-*`), never hashed class names.
 - If a future host renames a structure, that surface degrades to "no animation" without errors or
   layout damage.
+- Audited against DeepSeek Harness **0.3.0**: module registration, the `ctx.slots` / `ctx.locale`
+  surfaces and every `data-*` contract this plugin uses are unchanged. 0.3.0 turned
+  `[data-chat-running]` from a screen-reader-only status into the painted "deep diving" status row
+  (~44px tall). The plugin shows **neither the row nor its space**: it is collapsed to zero height in
+  place (`height`/`min-height`/`max-height: 0` plus `overflow: hidden`, because a flex item's
+  automatic minimum size is content-based) rather than taken out of flow — the host reserves that
+  tail slot for the row and hands the same slot to a completed Turn's actions row. Result: invisible,
+  unclickable, still in the accessibility tree, zero footprint, and every host selector still
+  matches.
+- `[data-chat-motion]` now means two different things in 0.3.0: the motion window on the whole column
+  and "this row is being folded by the host". The plugin yields only to the second
+  (`data-chat-motion="collapse|reveal"`); matching the first disabled every disclosure animation for
+  the duration of a live turn.
 - Light and dark themes are supported; the light theme's header paints no black divider.
 - Requires Web Animations, ResizeObserver, `:has()` and `backdrop-filter` (current Chromium /
   Electron). Missing capabilities skip the related effect.
@@ -351,6 +388,8 @@ Changes apply immediately and persist. "Restore defaults" resets everything.
   composer/bubble skip the exit clone, avoiding a deep copy and a second glass sample.
 - No opacity entrance on a glass ancestor: opacity below 1 disables `backdrop-filter`, so rows,
   overlays and the session switch animate travel/scale only.
+- A row's entrance is horizontal-only (6px). The vertical axis belongs to the growth curve; stacking
+  both is what reads as a bounce.
 
 ---
 

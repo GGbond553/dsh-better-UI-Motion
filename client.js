@@ -630,19 +630,37 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
    lands on the row itself (its seat keeps animation: none), so the pop never
    touches the box the app measures. Keyframes live in the reduced-motion
    block below, so an OS-level "reduce motion" removes the entrance entirely. */
-/* The live "deep diving / elapsed" status line is not painted, but it stays in
-   the accessibility tree: it is the host's only live region for a long tool
-   phase, and removing it outright would silence progress for screen readers. */
+/* The live "deep diving / elapsed" status line is never shown. It is collapsed
+   to zero height rather than hidden with the old sr-only clip
+   (\`position:absolute\` + 1px): the row is a flex item of the flow column, and
+   taking it out of flow dropped the slot the host reserves for it, so the tail
+   gained the whole slot in one frame when a completed Turn's actions row took
+   that slot over. Collapsing it in place keeps the host's structural selectors
+   (\`.flowItem[turn-tail] + .running\`, the gap rules, the divider's
+   \`:nth-last-child\` lookup) working, keeps the row in the accessibility tree
+   for the live region inside it, and gives the space back.
+
+   \`height\` alone is not enough: a flex item's automatic minimum size is
+   content-based, so \`min-height: 0\` and \`overflow: hidden\` are what actually
+   let it reach zero. The host's own 12px gap and the content's 4px offset are
+   cancelled too — the row contributes exactly nothing, so the answer's last
+   line sits where it did before this status existed. */
 [data-chat-running] {
-  position: absolute !important;
-  width: 1px !important;
-  height: 1px !important;
-  margin: -1px !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  max-height: 0 !important;
+  margin: 0 !important;
   padding: 0 !important;
-  overflow: hidden !important;
-  clip-path: inset(50%) !important;
-  white-space: nowrap !important;
   border: 0 !important;
+  overflow: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* A hidden row must not keep the whale tail and the shimmer running on the
+   compositor for the whole turn. */
+[data-chat-running] :is(svg, span, div) {
+  animation-play-state: paused !important;
 }
 
 /* First-token placeholder styled like a process-group header row. */
@@ -673,8 +691,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 :is([data-slot="conversation.chat.flow"], [data-step-process-content])
   > [data-chat-flow-kind] > [data-slot="conversation.chat.node"],
 [data-chat-group-key] > div:first-child,
-[data-chat-flow-kind="assistant-step"] :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, table),
-[data-chat-running] > :last-child {
+[data-chat-flow-kind="assistant-step"] :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, table) {
   animation: none !important;
 }
 
@@ -1195,7 +1212,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.5.1 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.6.2 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -2022,8 +2039,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
         const details = detailsToggle(target)
         if (details !== null) {
-          // The app's own fold batch owns the row: leave it alone.
-          if (details.closest('[data-chat-motion]') !== null) return
+          // The app's own fold batch owns the row: leave it alone. The check
+          // has to be the per-row marker (`collapse`/`reveal`, set by the
+          // host's fold), not the scope attribute: the host also puts
+          // `data-chat-motion` on the whole flow column for the duration of a
+          // live turn, and matching that made this controller inert exactly
+          // when the transcript is busiest.
+          if (details.closest('[data-chat-motion="collapse"], [data-chat-motion="reveal"]') !== null) return
           if (reduced() || !hasAnimate()) return
           const scale = Number.parseFloat(
             getComputedStyle(document.documentElement).getPropertyValue('--dsm-scale'),
@@ -2035,8 +2057,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           return
         }
 
-        // A host-owned fold batch already animates these rows.
-        if (target.closest('[data-chat-motion]') !== null) return
+        // A host-owned fold batch already animates these rows (per-row marker,
+        // for the same reason as above).
+        if (target.closest('[data-chat-motion="collapse"], [data-chat-motion="reveal"]') !== null) return
 
         // Whole-Turn headers fold a run of sibling rows.
         const turnRow = target.closest('[data-chat-flow-kind="turn-process"]')
@@ -3318,6 +3341,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       /** A held row releases itself if the host never clears its live markers. */
       const STAGE_HOLD_MAX = 120000
 
+      /**
+       * The composer collapse. One duration and one curve, shared by the draft
+       * scrollport, the bridge spacer and the send ghost: three elements that
+       * have to move as one box.
+       */
+      const COLLAPSE_MS = 200
+      const COLLAPSE_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)'
+
       const STAGED = 'data-dsm-staged'
 
       function stageFade(element, px) {
@@ -3329,7 +3360,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         stage.items.delete(element)
         element.removeAttribute(STAGED)
         element.style.removeProperty('max-height')
-        element.style.removeProperty('height')
+        // `height` is never written by this controller: the host's own fold
+        // batch owns it inline on a row (`height`/`margin-top`/`opacity`), so
+        // clearing it here would strand a fold that is mid-flight.
         element.style.removeProperty('--dsm-stage-fade')
         if (stage.owed !== null && stage.owed.element === element) {
           // The element finished before it could pay the bridge back; release
@@ -3342,16 +3375,24 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       /**
        * Release every held row (all of them at turn end, or the older ones when
-       * a newer row starts). The clamp is dropped exactly at the height it
-       * already shows, so nothing moves; the band fades out on its own.
+       * a newer row starts). "Released" only means the row is no longer the
+       * tail: it keeps its clamp and its growth pass until it has actually
+       * reached its content height, so dropping the clamp can never move it.
        */
       function releaseHeld(except) {
         let changed = false
         for (const [element, item] of stage.items) {
-          if (item.phase !== 'hold' || element === except) continue
-          item.phase = 'fade'
-          item.fadeFrom = item.fade
-          item.fadeAt = performance.now()
+          if (item.phase !== 'hold' || item.released || element === except) continue
+          // `item.fade` still holds whatever the growth pass last ramped the
+          // band to, and the hold branch pins the band at 0 without resetting
+          // it. Starting the retire animation from that stale value painted a
+          // 25px transparent strip across the bottom of a row that had none,
+          // then faded it back in over 220ms — the flicker at every new row's
+          // boundary. The band is retired with the stage instead.
+          item.released = true
+          item.fadeOn = false
+          item.fade = 0
+          stageFade(element, 0)
           changed = true
         }
         if (changed) stageEnsure()
@@ -3469,7 +3510,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             // model can still append text to the same row, and releasing now
             // would make the next paragraph pop. The row stays managed until
             // the turn ends (or a newer row takes over).
-            if (turnActive() && element.hasAttribute('data-chat-flow-kind')
+            if (!item.released && turnActive() && element.hasAttribute('data-chat-flow-kind')
               && now - (item.holdAt ?? now) < STAGE_HOLD_MAX) {
               item.revealed = total
               item.phase = 'hold'
@@ -3573,17 +3614,35 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        * Candidates arrive from the mutation observer, and measuring one forces
        * a layout; staging it then invalidates layout again, so measuring the
        * next candidate forces another full layout. A send queued 160
-       * candidates, which is how a single frame reached 40ms. Everything is
-       * drained in one rAF instead: all reads first, then all writes, so a
-       * batch costs one layout at most. rAF runs before paint, so the elements
-       * are still clamped before they are ever shown.
+       * candidates, which is how a single frame reached 40ms. The whole
+       * delivery is drained once instead — all reads first, then all writes —
+       * so a batch costs one layout at most, and the clamp still lands before
+       * paint because the drain runs inside the observer callback.
        */
       function queueStage(element) {
         PERF.count('stage:candidate')
-        if (stage.queued.has(element)) return
         stage.queued.add(element)
+      }
+
+      /**
+       * Drain the queue from inside the mutation callback.
+       *
+       * The clamp used to be scheduled on a rAF. That is one frame late
+       * whenever the host mutates during the rendering steps (its own rAF, or
+       * a ResizeObserver callback), and one painted frame of the row at full
+       * height is the whole bounce: the next frame collapses it, the browser
+       * clamps `scrollTop` down by the row's height, the transcript is dragged
+       * down, and then 660ms of growth pulls it back up.
+       *
+       * A MutationObserver callback is a microtask, so it runs before the next
+       * paint no matter where the mutation came from. Batching is unchanged:
+       * one drain per delivery, all reads first, then all writes.
+       */
+      function drainStageQueue() {
+        // A retry frame already owns the queue; draining twice would measure
+        // the same candidates against a half-applied batch.
         if (stage.queueFrame !== 0) return
-        stage.queueFrame = requestAnimationFrame(flushStageQueue)
+        flushStageQueue()
       }
 
       function flushStageQueue() {
@@ -3600,7 +3659,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           stage.retries = (stage.retries ?? 0) + 1
           if (stage.retries <= 3) {
             for (const element of candidates) stage.queued.add(element)
-            stage.queueFrame = requestAnimationFrame(flushStageQueue)
+            if (stage.queueFrame === 0) stage.queueFrame = requestAnimationFrame(flushStageQueue)
             return
           }
           stage.retries = 0
@@ -3614,6 +3673,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           if (!inTranscript(element)) { PERF.trace('stage.skip', 'not transcript'); continue }
           if (element.hasAttribute('data-dsm-first-token')) continue
           if (element.hasAttribute('data-dsm-send-spacer')) continue
+          // The host's own fold batch owns this row's height inline; a second
+          // clamp on it would fight the transition and strand its cleanup.
+          if (element.hasAttribute('data-chat-motion')) { PERF.trace('stage.skip', 'host fold'); continue }
           // An element inside one already playing would be clipped twice.
           if (element.parentElement !== null && element.parentElement.closest(`[${STAGED}]`) !== null) continue
           // A node inside a row is content, not a row. Clamping it shrinks the
@@ -3714,6 +3776,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (bridge.timer !== 0) clearTimeout(bridge.timer)
         if (bridge.settle !== 0) clearTimeout(bridge.settle)
         if (bridge.frame !== 0) cancelAnimationFrame(bridge.frame)
+        stopSpacerAnim(bridge)
         if (bridge.spacer.isConnected) bridge.spacer.remove()
         bridge = null
       }
@@ -3769,32 +3832,85 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         pendingBridge = null
         if (prep === null || scrollEl === null) return
         const seat = bridgeSeat()
-        if (seat === null || seat.parentElement === null) return
+        if (seat === null) return
         const spacer = document.createElement('div')
         spacer.setAttribute('data-dsm-send-spacer', '')
         spacer.setAttribute('aria-hidden', 'true')
         spacer.style.cssText = 'flex:0 0 auto;height:0;margin:0;padding:0;pointer-events:none;'
-        seat.parentElement.insertBefore(spacer, seat)
+        // Inside the seat, not above it. The seat is the last flex item of the
+        // scroll body and its height feeds `--dsh-composer-height`, which the
+        // host publishes as an INHERITED registered property on the scrollport
+        // and observes with two ResizeObservers. A seat that changes size on
+        // every frame of the collapse therefore costs, per frame: a style
+        // recalc through the scrollport, a transcript re-measure, and a scroll
+        // re-landing. Holding the seat at its pre-send height while the spacer
+        // takes up what the card gives back keeps all of that quiet for the
+        // whole animation; the spacer moves out to the seat's parent in one
+        // step when the collapse settles, so the host pays exactly once.
+        seat.insertBefore(spacer, seat.firstChild)
         bridge = {
           spacer,
+          seat,
           base: prep.base,
           drop: 0,
           anchor: prep.anchor,
           pinned: prep.pinned,
           rowHeight: 0,
+          /** The row that landed, once the flow observer has seen it. */
+          rowEl: null,
           landed: false,
           frame: 0,
           settle: 0,
+          /** Height animation on the spacer; null when the observer still writes it. */
+          spacerAnim: null,
+          /** The collapse animation owns `drop` while it runs. */
+          animated: false,
+          /** Frames spent waiting for the collapse before settling anyway. */
+          deferred: 0,
           timer: window.setTimeout(() => finishBridge(false), 1200),
         }
       }
 
+      /**
+       * Grow the reservation on the collapse's own clock.
+       *
+       * `drop` is known up front (the pinned height minus the natural one), so
+       * the spacer can be animated instead of being re-written from the card's
+       * ResizeObserver. The scroll content height therefore never changes for
+       * the whole collapse, and the observer stops doing a forced read plus a
+       * layout write on every frame of it.
+       * @param {number} drop - height the card gives back.
+       */
+      function animateBridgeSpacer(drop) {
+        if (bridge === null || !(drop > 0.5) || !bridge.spacer.isConnected) return
+        stopSpacerAnim(bridge)
+        bridge.drop = drop
+        bridge.animated = true
+        bridge.spacerAnim = safeAnimate(bridge.spacer,
+          [{ height: '0px' }, { height: `${drop.toFixed(2)}px` }],
+          { duration: COLLAPSE_MS, easing: COLLAPSE_EASE, fill: 'forwards' },
+        )
+      }
+
+      /** Drop the spacer's animation so an inline height can take over again. */
+      function stopSpacerAnim(current) {
+        if (current === null || current === undefined || current.spacerAnim === null) return
+        try { current.spacerAnim.cancel() } catch { /* already settled */ }
+        current.spacerAnim = null
+      }
+
       /** Track the card's loss and mirror it into the spacer. */
-      function trackBridge() {
+      function trackBridge(height) {
         if (bridge === null) return
-        const panel = card()
-        if (panel === null) { clearBridge(); return }
-        const drop = Math.max(0, bridge.base - panel.getBoundingClientRect().height)
+        // The collapse animation owns the spacer while it runs; writing the
+        // same number from the observer as well only adds a layout.
+        if (bridge.animated) return
+        if (typeof height !== 'number') {
+          const panel = card()
+          if (panel === null) { clearBridge(); return }
+          height = panel.getBoundingClientRect().height
+        }
+        const drop = Math.max(0, bridge.base - height)
         if (Math.abs(drop - bridge.drop) < 0.5) return
         bridge.drop = drop
         bridge.spacer.style.height = `${drop}px`
@@ -3822,17 +3938,46 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       /** Phase 3: pay the compensation back, then glide upward once. */
       function finishBridge(settled) {
         if (bridge === null) return
+        // The collapse still owns the spacer from the pin until its animation
+        // settles; paying the reservation back now would count the same drop
+        // twice, or miss it entirely when the collapse starts a frame later
+        // than the row. Both flags are cleared by the animation's finish, the
+        // draft watch's timeout, or the pin release, so this cannot latch — and
+        // the cap keeps a stuck animation from holding the bridge anyway.
+        if ((heightAnim !== null || composerPin !== null) && bridge.deferred < 100) {
+          bridge.deferred += 1
+          if (bridge.settle !== 0) clearTimeout(bridge.settle)
+          bridge.settle = window.setTimeout(() => finishBridge(settled), 40)
+          return
+        }
         const current = bridge
         if (current.timer !== 0) clearTimeout(current.timer)
         if (current.settle !== 0) clearTimeout(current.settle)
         if (current.frame !== 0) cancelAnimationFrame(current.frame)
         bridge = null
-        if (!settled) {
-          // No row ever landed (blocked or aborted emit): drop the spacer and
-          // let the layout settle itself. Nothing was pinned while `drop` was
-          // zero, so there is no clamp to compensate.
+        // Hand the spacer back at the height it already shows, so releasing the
+        // animation cannot collapse it for the frame before the payout starts.
+        stopSpacerAnim(current)
+        if (current.spacer.isConnected && current.drop > 0.5) {
+          current.spacer.style.height = `${current.drop.toFixed(2)}px`
+        }
+        if (!settled && !(current.drop > 0.5)) {
+          // No row ever landed (blocked or aborted emit) and nothing was ever
+          // reserved: drop the spacer and let the layout settle itself.
+          // A released hold that DID reserve height keeps it as a residual,
+          // because the card really collapsed and removing it would shrink
+          // the content under a reader parked at the floor.
           if (current.spacer.isConnected) current.spacer.remove()
           return
+        }
+        // Hand the reservation out of the seat. The scroll content keeps the
+        // same height across the move (seat loses `drop`, the spacer before it
+        // gains `drop`), so nothing moves; the seat changes size exactly once,
+        // which is the one host re-measure this path still pays for.
+        if (current.spacer.isConnected && current.seat !== null && current.seat.isConnected
+          && current.spacer.parentElement === current.seat
+          && current.seat.parentElement !== null) {
+          current.seat.parentElement.insertBefore(current.spacer, current.seat)
         }
         // A staged row pays the reservation back as it grows: the spacer shrinks
         // by exactly the height the row reveals, so the content height stays
@@ -3951,27 +4096,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           wrapper.style.visibility = ''
           editor.style.visibility = 'hidden'
           let live = true
-          let trackFrame = 0
           let settled = false
-          const track = () => {
-            trackFrame = 0
-            if (!live) return
-            PERF.frame('ghost')
-            const frameDone = PERF.mark('ghost:frame')
-            try {
-            const rect = panel.getBoundingClientRect()
-            wrapper.style.left = `${rect.left}px`
-            wrapper.style.top = `${rect.top}px`
-            wrapper.style.width = `${rect.width}px`
-            wrapper.style.height = `${rect.height}px`
-            const er = editor.getBoundingClientRect()
-            clone.style.left = `${er.left - rect.left}px`
-            clone.style.top = `${er.top - rect.top}px`
-            clone.style.width = `${er.width}px`
-            } finally { frameDone() }
-            trackFrame = requestAnimationFrame(track)
-          }
-          trackFrame = requestAnimationFrame(track)
+          let drift = null
+          /** Declared before `finalize` so its cleanup never hits a TDZ. */
+          let setDrop = null
           // One exit door for the send state. Nothing here pins layout: the
           // card collapses on its own (React clears the draft, the card
           // ResizeObserver eases the draft scrollport), so the text slide and
@@ -3980,27 +4108,48 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             if (settled) return
             settled = true
             live = false
-            if (trackFrame !== 0) { cancelAnimationFrame(trackFrame); trackFrame = 0 }
+            if (drift !== null) { try { drift.cancel() } catch { /* settled */ } drift = null }
             wrapper.remove()
             editor.style.removeProperty('visibility')
             if (sendCleanup === finalizeAbort) sendCleanup = null
+            if (setDrop !== null && collapseDropSetter === setDrop) collapseDropSetter = null
           }
           const finalizeAbort = () => finalize()
           sendCleanup = finalizeAbort
+          /**
+           * Follow the card's top edge down as the collapse gives height back.
+           *
+           * The wrapper stays at the pre-send rect; the draft inside it moves
+           * down by exactly the height the card lost, so the clone stays glued
+           * to the real editor while the card shrinks. This used to be a rAF
+           * loop reading two rects per frame — two forced layouts per frame for
+           * 280ms, on the heaviest path in the app. The collapse's duration and
+           * curve are known, so the same motion is one animation that touches
+           * no layout at all.
+           */
+          setDrop = drop => {
+            if (!live || !(drop > 0.5)) return
+            if (drift !== null) { try { drift.cancel() } catch { /* settled */ } }
+            drift = safeAnimate(wrapper,
+              [{ translate: '0 0' }, { translate: `0 ${drop.toFixed(2)}px` }],
+              { duration: COLLAPSE_MS, easing: COLLAPSE_EASE, fill: 'forwards' },
+            )
+          }
           let animation
           try {
             animation = clone.animate(
               [{ translate: '0 0' }, { translate: `0 -${distance}px` }],
-              { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+              { duration: 280, easing: COLLAPSE_EASE, fill: 'forwards' },
             )
           } catch {
             // WAAPI refused the animation: restore the editor immediately
             // rather than stranding visibility:hidden on the real draft.
             finalize()
-            return
+            return null
           }
           animation.onfinish = () => finalize()
           animation.oncancel = () => finalize()
+          return setDrop
           } finally { playDone() }
         }
 
@@ -4013,10 +4162,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           // the collapse cannot clamp the viewport and a blocked send never
           // inserts anything.
           beginBridge()
-          collapseComposer(panel)
           // The composer now eases from its pinned pre-send height down to the
-          // natural one — one animation, one owner, no re-expand.
-          play()
+          // natural one — one animation, one owner, no re-expand — but only
+          // once the commit that produced it has been laid out.
+          collapseDropSetter = play()
+          scheduleCollapse(panel)
         }
         if (event === undefined) {
           confirm()
@@ -4040,6 +4190,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       /** Watches the editor until the host actually empties it. */
       let draftWatch = null
       let draftWatchTimer = 0
+      /** Frames pending before the collapse starts (see scheduleCollapse). */
+      let collapseFrame = 0
+      /** Moves the send ghost down with the card's top edge; null once it is gone. */
+      let collapseDropSetter = null
 
       /**
        * Composer height ownership.
@@ -4060,12 +4214,34 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        * observer skips while it is set, so the two paths cannot interleave.
        */
       function cancelCardHeight() {
+        if (collapseFrame !== 0) { cancelAnimationFrame(collapseFrame); collapseFrame = 0 }
         releaseComposerPin()
         if (heightAnim === null) return
         try { heightAnim.cancel() } catch { /* already settled */ }
         heightAnim = null
         const panel = card()
         if (panel !== null) lastHeight = panel.getBoundingClientRect().height
+      }
+
+      /**
+       * Start the collapse after the commit that produced it has been laid out.
+       *
+       * The frame that commits a send is the heaviest of the whole turn: a full
+       * transcript relayout plus the new turn's render, measured at 70–200ms.
+       * A 200ms height animation started inside that frame loses its first two
+       * or three to it — which is exactly the report "the animation exists but
+       * only renders two frames". The pin already holds the pre-send height, so
+       * waiting two frames is invisible, and the animation then runs on a quiet
+       * main thread instead of competing with the commit.
+       */
+      function scheduleCollapse(panel) {
+        if (collapseFrame !== 0) cancelAnimationFrame(collapseFrame)
+        collapseFrame = requestAnimationFrame(() => {
+          collapseFrame = requestAnimationFrame(() => {
+            collapseFrame = 0
+            collapseComposer(panel)
+          })
+        })
       }
 
       function releaseComposerPin() {
@@ -4111,10 +4287,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const natural = port.getBoundingClientRect().height
         if (natural > 1 && from > natural + 1) {
           port.style.height = `${from.toFixed(2)}px`
+          const drop = from - natural
           PERF.trace('composer.collapse', `from=${from.toFixed(1)} natural=${natural.toFixed(1)}`)
           const animation = safeAnimate(port,
             [{ height: `${from.toFixed(2)}px` }, { height: `${natural.toFixed(2)}px` }],
-            { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+            { duration: COLLAPSE_MS, easing: COLLAPSE_EASE, fill: 'forwards' },
           )
           if (animation === null) {
             PERF.trace('composer.collapse.skip', 'animation refused')
@@ -4122,6 +4299,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             return
           }
           heightAnim = animation
+          // Companions start only once the card itself is animating, so a
+          // refused animation cannot move the reservation or the ghost alone.
+          // The spacer grows on the same clock, so the scroll content height
+          // never changes while the card shrinks; driving it from here instead
+          // of writing it from the card's ResizeObserver removes one layout
+          // write and one forced read from every frame of the animation.
+          animateBridgeSpacer(drop)
+          if (collapseDropSetter !== null) collapseDropSetter(drop)
           let settled = false
           const finish = () => {
             if (settled) return
@@ -4139,6 +4324,15 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Still full: hold the pin and wait for the host to empty the editor.
         port.style.height = `${from.toFixed(2)}px`
         PERF.trace('composer.collapse.defer', `from=${from.toFixed(1)} natural=${natural.toFixed(1)}`)
+        const editor = panel.querySelector('[contenteditable="true"]')
+        if (editor !== null && (editor.textContent ?? '').trim() === '') {
+          // The draft is already gone and the card did not shrink: there is
+          // nothing to animate. Holding the pin would only delay the bridge's
+          // payout for the full watch timeout.
+          PERF.trace('composer.collapse.noop', `from=${from.toFixed(1)}`)
+          releaseComposerPin()
+          return
+        }
         watchDraftEmpty(panel)
       }
 
@@ -4154,7 +4348,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           if (editor !== null && (editor.textContent ?? '').trim() !== '') return
           PERF.trace('composer.draft-empty', '')
           stopDraftWatch()
-          collapseComposer(panel)
+          // Same reason as the first attempt: the commit that cleared the draft
+          // is the acceptance frame — the echo row, and on the first send of a
+          // blank session the whole views subtree — so the collapse waits for
+          // that frame to be laid out instead of competing with it.
+          scheduleCollapse(panel)
         })
         draftWatch.observe(panel, { childList: true, subtree: true, characterData: true })
         draftWatchTimer = window.setTimeout(() => {
@@ -4364,9 +4562,26 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           return
         }
         const delta = top - previous
-        // Upward or huge moves are the reader, a jump or a restore, never the
-        // tail follow; never slide content for those.
-        if (delta < -0.5 || delta > 320) { resetGlide(); return }
+        // A huge downward move is a jump or a restore, never the tail follow.
+        if (delta > 320) { resetGlide(); return }
+        // An upward move is a shrink: a clamp, the composer collapse, a fold
+        // closing, or our own bridge re-pin. Snapping the offset to zero there
+        // dropped every pixel of lag at once, so the content jumped down by the
+        // accumulated distance and then had to glide back — a bounce with no
+        // gesture behind it. Folding the correction into the offset keeps the
+        // visual position continuous; real gestures already reset through the
+        // wheel/pointer handlers below, which is where a reader's own upward
+        // scroll is recognised.
+        if (delta < -0.5) {
+          glideOffset = Math.max(0, glideOffset + delta)
+          if (glideOffset < 0.6) { resetGlide(); return }
+          if (glideFrame === 0) {
+            applyGlide()
+            glideLast = 0
+            glideFrame = requestAnimationFrame(glideStep)
+          }
+          return
+        }
         if (delta <= 0.5) return
         // Cap the visual lag: beyond a few hundred pixels the virtualizer may
         // have unmounted the rows the old position would show.
@@ -4514,6 +4729,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           bindFlow()
           return
         }
+        // A collapse owns the viewport while it runs. `atBottom` cannot change
+        // under it, and recomputing it costs three layout reads on every scroll
+        // event the collapse's own clamp emits — the thrash this path exists to
+        // avoid. The bridge pin above still runs.
+        if (heightAnim !== null || composerPin !== null) return
         atBottom = scrollTopNow(scrollEl) + scrollEl.clientHeight >= scrollEl.scrollHeight - 8
         // Release a bridge residual only once the reader is off the floor, so
         // the shrink it causes can never clamp the viewport.
@@ -4614,14 +4834,23 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
                 if (enteredRows.has(item)) continue
                 if (item.hasAttribute('data-dsm-first-token')) continue
                 enteredRows.add(item)
-                // JS entrance instead of a CSS keyframe: the engine owns the
-                // animation, carries the start state inside it, and leaves no
-                // fill or marker behind for React to inherit on reuse.
+                // The row stage already owns the vertical axis: it grows the
+                // row from zero on a 660ms curve. An entrance that ALSO travels
+                // vertically — 8px down, plus a 0.985 scale whose origin keeps
+                // moving as the box grows — puts two vertical motions on the
+                // same content, and the pair is what reads as a bounce: the row
+                // starts low, rises while the clamp reveals it, and the scale
+                // settles on a different clock than the height. Rows therefore
+                // settle on X only.
+                //
+                // Only a live turn plays: a session load inserts its whole
+                // history in one commit, and starting dozens of 220ms
+                // animations there was pure main-thread cost.
+                if (!turnActive()) continue
                 const kind = item.getAttribute('data-chat-flow-kind') ?? ''
                 const fromRight = /user|steering/.test(kind)
                 rowMotion.enter(item, {
-                  translate: fromRight ? '6px 8px' : '-6px 8px',
-                  scale: 0.985,
+                  translate: fromRight ? '6px 0' : '-6px 0',
                 }, {
                   duration: 220 * motionScale(),
                   easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
@@ -4647,6 +4876,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
               queueStage(node)
             }
           }
+          // Clamp before this callback returns: the observer is a microtask, so
+          // the rows are never painted at their full height first.
+          drainStageQueue()
           } finally { flowDone() }
         })
         flowObserver.observe(scrollEl ?? flow, { childList: true, subtree: true })
@@ -4671,6 +4903,26 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         }
         draftViewport = host !== null && host !== panel ? host : null
         return draftViewport === null ? panel : draftViewport
+      }
+
+      /**
+       * Border-box height from a ResizeObserver record.
+       *
+       * The record is measured by the observer itself, so this costs no layout.
+       * `getBoundingClientRect()` here forced a second layout in the same frame,
+       * on a callback that runs on every frame of a collapse.
+       * @param {ResizeObserverEntry[]} entries - records of one delivery.
+       * @param {Element} element - observed element, for the fallback.
+       * @returns {number} height in CSS pixels.
+       */
+      function observedHeight(entries, element) {
+        const entry = entries.length === 0 ? null : entries[entries.length - 1]
+        if (entry !== null && entry !== undefined) {
+          const size = entry.borderBoxSize
+          const box = Array.isArray(size) ? size[0] : size
+          if (box !== undefined && box !== null && box.blockSize > 0) return box.blockSize
+        }
+        return element.getBoundingClientRect().height
       }
 
       /**
@@ -4742,7 +4994,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (resize !== null) resize.disconnect()
         cardEl = next
         lastHeight = next.getBoundingClientRect().height
-        resize = new ResizeObserver(() => {
+        resize = new ResizeObserver(entries => {
           PERF.frame('ro:card')
           const roDone = PERF.mark('ro:card')
           try {
@@ -4754,8 +5006,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           // Runs before any early return: the bridge must see every height the
           // card loses during the collapse, including frames where a height
           // animation already owns the element.
-          PERF.trace('card.ro', next.getBoundingClientRect().height.toFixed(0) + 'px')
-          trackBridge()
+          const height = observedHeight(entries, next)
+          PERF.trace('card.ro', height.toFixed(0) + 'px')
+          trackBridge(height)
           // The scrollbar state is driven by input events and by the end of a
           // height animation; syncing it here ran ~270 times a second.
           if (heightAnim !== null || frame !== 0) return
@@ -4897,6 +5150,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (cardFrame !== 0) cancelAnimationFrame(cardFrame)
         if (buttonFrame !== 0) cancelAnimationFrame(buttonFrame)
         if (frame !== 0) cancelAnimationFrame(frame)
+        if (collapseFrame !== 0) { cancelAnimationFrame(collapseFrame); collapseFrame = 0 }
+        collapseDropSetter = null
         if (heightAnim !== null) {
           try { heightAnim.cancel() } catch { /* settled */ }
           heightAnim = null
@@ -5016,8 +5271,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           return
         }
         if (!row.isConnected) {
-          const flows = document.querySelectorAll('[data-chat-flow]')
-          const target = flows[flows.length - 1] ?? document.querySelector('[data-slot="conversation.chat.flow"]')
+          // `[data-chat-flow]` is no longer unique: the host also marks every
+          // process-group content with it, and taking the last match appended
+          // the placeholder inside a collapsed group body. The flow outlet is
+          // the one place rows belong.
+          const target = document.querySelector('[data-slot="conversation.chat.flow"]')
+            ?? document.querySelector('[data-chat-flow]')
           if (target !== null) target.append(row)
         }
         } finally { hintDone() }
@@ -5573,7 +5832,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.5.1 active (18 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.6.2 active (18 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only
