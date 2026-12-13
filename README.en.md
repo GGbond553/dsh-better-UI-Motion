@@ -63,6 +63,15 @@ rate curve calibrated to **660ms of total travel**:
 
 - The internal rate is derived from the distance, so a 2px row, a 40px row and a 400px row all
   settle at about 672ms. Short rows do not flicker; long answers do not make you wait.
+- The **first growth of a row is an entrance, and it starts at a real zero**: 320ms of
+  ease-in-out (`0.5 − 0.5·cos(πt)`, zero slope at both ends). Measured frame by frame the
+  height reads `0, 1, 2, 4, 6, 8, 10, 13, …, 38` — zero on the first frame, one pixel on the
+  second. Later growth of the same row still uses the catch-up law below: that is following
+  content, not entering. And a row the host commits **empty** — which is what the user bubble
+  is — is given a target of zero, never a placeholder. It used to be floored to 12px, so the
+  empty box grew to 12px (nothing painted, so nothing looked wrong), the bubble landed inside
+  a box that was already 12px tall, and its first paint was that top slice: "it shows a bit
+  of the top edge first, then starts moving".
 - It animates **`max-height` only** — never `height`, never `overflow` — so the row keeps
   `height:auto`, children keep the same margin-collapse behaviour, and removing the inline style
   at the end does not jump.
@@ -72,8 +81,8 @@ rate curve calibrated to **660ms of total travel**:
   writes, at most one forced layout per batch. That callback is a microtask, so wherever the host
   inserts the DOM — a normal task, its own rAF, a `ResizeObserver` callback — the clamp still lands
   before the next paint. It never paints one frame at full height and collapses afterwards; that one
-  frame is the whole of the "new row bounces" symptom. Height is written every 32ms; re-measurement
-  is throttled to 80ms.
+  frame is the whole of the "new row bounces" symptom. Height is written every frame (rounded to
+  whole pixels, skipped when the rounding did not change), and re-measurement is throttled to 80ms.
 - Playback is limited to an active turn (plus a 4-second tail window for files-changed and action
   rows). Loading history or paging up never replays entrances.
 - Each row also settles **horizontally** over 220ms: 6px from the right for user rows, 6px from the
@@ -115,6 +124,13 @@ Process groups, tool cards, reasoning cards, context-injection rows and the whol
    height constant for the whole animation, so that entire host chain — property recalc, transcript
    re-measure, scroll re-landing — stays quiet. The spacer moves out to the seat's parent in one step
    when the collapse settles, so the host pays exactly once.
+6. **The send ends at the tail, and the send guarantees it.** When the reader was parked at the
+   floor, the settlement puts the viewport on the floor *at that moment* (re-read every frame) on
+   the same 420ms curve as the back-to-bottom button, so the new bubble is always fully visible.
+   The reservation never touches the scroll position: the spacer already keeps the content height
+   constant, and any "correction" of the host's follow reads to it as a reader gesture, so it stops
+   following — which is exactly the "a slice of the bubble on a multi-line send, then no animation"
+   bug.
 
 ### 4. A composer that responds
 
@@ -160,6 +176,13 @@ them would reflow the whole transcript.
 
 - **Back to bottom:** a 420ms hand-written easeInOutCubic tween; wheel/touch cancels it so it never
   fights the reader.
+- **The viewport on send:** when a message is sent from above the tail, the host has exactly one
+  answer — put the viewport on the tail — and the default profile takes the `scroller.scrollTop =
+  floor` path rather than a smooth scroll. For the length of that one send the plugin takes over
+  the *write*: **Glide to the bottom** runs the same 420ms curve as the back-to-bottom button,
+  **Stay where I am** refuses to move at all, and **Jump to the bottom** leaves the host alone. The
+  claim expires by itself after 1.6s (otherwise it would swallow the button's scroll) and is never
+  installed when the reader is already at the floor. See Settings for the three choices.
 - **Follow:** the host keeps its own "am I at the bottom" decision; the plugin never moves the real
   scroll position and only turns the host's follow into a visible glide during a live turn (see
   the next section). A reader who scrolls away is left alone.
@@ -201,7 +224,9 @@ placed under the previous message and then moved.
 
 | Surface | Duration | Curve / mechanism |
 |---|---|---|
-| Row stage height | 660ms calibrated | exponential rate law + 32ms write batches |
+| Row entrance (first growth) | 320ms | `0.5 − 0.5·cos(πt)`, zero slope at both ends |
+| Row growth (later) | 660ms calibrated | exponential rate law, written every frame |
+| Send → scroll to the floor | 420ms | easeInOutCubic (the back-to-bottom curve) |
 | Row horizontal settle | 220ms | `cubic-bezier(0.22,1,0.36,1)` |
 | Disclosure open / close | 340 / 260ms | same, WAAPI |
 | Draft text lift | 280ms | same |
@@ -271,14 +296,14 @@ https://github.com/GGbond553/dsh-better-UI-Motion
 Or install the prebuilt package from a shell (avoids downloading the whole repository):
 
 ```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.1/dsh-better-ui-motion-1.2.1.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.2/dsh-better-ui-motion-1.2.2.tgz
 ```
 
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.2.1 module evaluated
-[dsh-better-ui-motion] v1.2.1 active (18 controllers)
+[dsh-better-ui-motion] v1.2.2 module evaluated
+[dsh-better-ui-motion] v1.2.2 active (19 controllers)
 ```
 
 ### 3. Local directory
@@ -298,12 +323,15 @@ Update from the market or re-run the add command. A full restart is required, as
 
 ## Settings
 
-Open **Settings → Plugins → dsh-better-UI&Motion**:
+Open **Settings → Plugins → 动效&UI** (the rail entry and the page title are both the product
+name — the package name never appears in the UI). Every on/off is an Apple-style switch, and
+"Advanced controls" is a disclosure: click the row and it expands, with the chevron turning.
 
 | Setting | Default | Range | Effect |
 |---|---|---|---|
 | Motion master switch | On | On / Off | Stops all animation, keeps the static look |
 | Motion scale | 1× | 0.5–1.5 | Multiplies every duration |
+| Viewport on send | Glide to the bottom | Glide / Stay / Jump | What happens when you send from above the tail (below) |
 | Conversation motion | On | On / Off | Row stage, send timeline, session switch |
 | Disclosure heights | On | On / Off | Process groups, tool/reasoning cards, whole-turn fold |
 | Menus and overlays | On | On / Off | Menu/dialog/tooltip enter and exit |
@@ -316,6 +344,17 @@ Open **Settings → Plugins → dsh-better-UI&Motion**:
 | UI language | Follows DSH | 中文 / English | Settings copy follows Settings → General → Language immediately |
 
 Changes apply immediately and persist. "Restore defaults" resets everything.
+
+"Viewport on send" has three settings:
+
+- **Glide to the bottom** (default): after a send the viewport travels to the tail on the same
+  420ms curve the back-to-bottom button uses instead of teleporting. The floor is re-read every
+  frame, so an answer that has already started streaming lands on *its* floor; once there the host
+  still believes it is following, and streaming keeps following.
+- **Stay where I am**: nothing moves. The plugin tells the host that this scroll was not its own, so
+  it stops following by itself instead of pulling you back on every content resize. Scroll to the
+  bottom (or press back-to-bottom) to resume following.
+- **Jump to the bottom**: the host's own behaviour, unchanged.
 
 ---
 

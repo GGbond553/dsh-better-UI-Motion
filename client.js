@@ -898,6 +898,15 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     const nativeScroll = new WeakMap()
     /** Cancels an in-flight live-follow ease, if the smoother owns one. */
     let cancelFollowGlide = () => {}
+    /**
+     * True while the back-to-bottom glide is driving the viewport.
+     *
+     * A send-time claim (see `interceptHostScroll`) refuses the host's own
+     * vertical writes, and that button's tween writes through the same
+     * property. The two can only overlap if a reader hits the button inside the
+     * 1.6s after sending, and the reader's explicit request wins.
+     */
+    let viewportGlideActive = false
     function scrollTopNow(element) {
       const desc = nativeScroll.get(element)
       return desc === undefined ? element.scrollTop : desc.get.call(element)
@@ -990,6 +999,22 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     const afterTask = typeof queueMicrotask === 'function'
       ? queueMicrotask
       : fn => { Promise.resolve().then(fn) }
+
+    /**
+     * The send gesture, announced to every controller.
+     *
+     * A send is the one moment where content is committed by the gesture itself
+     * — the optimistic echo row — before any liveness marker exists on screen.
+     * Controllers that decide "is this new content live?" cannot all observe the
+     * gesture separately without disagreeing about it, so the claim is recorded
+     * once, here, and read as a recent fact by whoever needs it.
+     */
+    const sendSignal = {
+      at: Number.NEGATIVE_INFINITY,
+      note() { sendSignal.at = performance.now() },
+      /** @param {number} ms - how long the claim stays recent. */
+      recent(ms) { return performance.now() - sendSignal.at < ms },
+    }
 
     /**
      * Transcript identity, shared by every controller that observes the
@@ -1143,6 +1168,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let frameReads = 0
 
       const zero = () => ({ calls: 0, total: 0, max: 0 })
+      /** Shared no-op: `mark()` is called on hot paths and must not allocate. */
+      const offMark = () => {}
 
       function record(label, ms) {
         const entry = stats.get(label) ?? zero()
@@ -1308,7 +1335,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         },
         /** Start a manual timer; the returned function records it once. */
         mark(label) {
-          if (!on) return () => {}
+          if (!on) return offMark
           const started = performance.now()
           let done = false
           return () => {
@@ -1326,11 +1353,82 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
     const PERF = createPerf()
 
+    /**
+     * Field diagnostics for the send path.
+     *
+     * A row that comes out stuck looks identical whether the clamp never
+     * landed, the entrance never started, the frame loop died, or the viewport
+     * is just showing the top of a row that grew below the fold. None of that
+     * can be read from outside the rendering callbacks, and there is no console
+     * in the desktop app — so the last few seconds of the send path are kept in
+     * a small ring buffer and mirrored into localStorage, where they survive a
+     * reload and can be read from the profile directory.
+     *
+     * Temporary: removed once the send path is settled.
+     */
+    const DIAG_KEY = 'dsh-better-ui-motion.diagnostic'
+    const DIAG = { entries: [], timer: 0 }
+    function diagFlush() {
+      try { localStorage.setItem(DIAG_KEY, JSON.stringify(DIAG.entries)) } catch { /* private mode */ }
+    }
+    function diagPush(kind, data) {
+      if (typeof window === 'undefined') return
+      try {
+        DIAG.entries.push([Math.round(performance.now()), kind, data])
+        if (DIAG.entries.length > 400) DIAG.entries.splice(0, DIAG.entries.length - 400)
+        if (DIAG.timer !== 0) return
+        DIAG.timer = window.setTimeout(() => {
+          DIAG.timer = 0
+          diagFlush()
+          // Once a second is enough: the entries are already in the ring buffer,
+          // and localStorage writes are synchronous.
+        }, 1200)
+      } catch { /* diagnostics must never break the layer */ }
+    }
+
+    /** Keep the last uncaught error: a dead frame loop leaves no other trace. */
+    function installDiagnostics() {
+      if (typeof window === 'undefined') return () => {}
+      // A build marker with the page clock: a fresh load is the only way this
+      // is small, which is how a reload proves itself from the outside.
+      diagPush('boot', { pn: Math.round(performance.now()), ua: String(navigator.userAgent).slice(-40) })
+      DIAG.timer = 0
+      diagFlush()
+      // The heartbeat separates "the plugin stopped working" from "the plugin
+      // stopped writing". It is opt-in: a write every two seconds is not
+      // something an idle app should pay for.
+      let beat = 0
+      try {
+        if (window.localStorage?.getItem('dsh-better-ui-motion.debug') === '1') {
+          beat = window.setInterval(() => {
+            diagPush('beat', { pn: Math.round(performance.now()) })
+          }, 2000)
+        }
+      } catch { beat = 0 }
+      const onError = event => diagPush('error', {
+        m: String(event.message ?? ''),
+        s: String((event.error && event.error.stack) || '').slice(0, 600),
+      })
+      const onReject = event => diagPush('reject', {
+        m: String((event.reason && event.reason.message) || event.reason || '').slice(0, 300),
+        s: String((event.reason && event.reason.stack) || '').slice(0, 600),
+      })
+      window.addEventListener('error', onError)
+      window.addEventListener('unhandledrejection', onReject)
+      return () => {
+        if (beat !== 0) window.clearInterval(beat)
+        diagPush('dispose', { pn: Math.round(performance.now()) })
+        diagFlush()
+        window.removeEventListener('error', onError)
+        window.removeEventListener('unhandledrejection', onReject)
+      }
+    }
+
     // One line per materialization: the only reliable way to tell which build
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.1 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.2 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -1505,6 +1603,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     const SETTINGS_DEFAULTS = {
       motion: 'on', scale: 1, chat: 'on', disclosures: 'on', overlays: 'on',
       model: 'on', glass: 'on', blur: 8, alpha: 40, sheen: 'focus', lazyRows: 'off',
+      sendScroll: 'smooth',
     }
 
     /**
@@ -1537,6 +1636,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         alpha: num('alpha', 20, 80),
         sheen: ['focus', 'always', 'off'].includes(source.sheen) ? source.sheen : SETTINGS_DEFAULTS.sheen,
         lazyRows: lazy,
+        // How the viewport is handled when a message is sent from above the
+        // tail: `smooth` glides to the floor on the same curve as the
+        // back-to-bottom button, `keep` leaves the reader exactly where they
+        // are, and `instant` is the host's own jump.
+        sendScroll: ['smooth', 'keep', 'instant'].includes(source.sendScroll)
+          ? source.sendScroll
+          : SETTINGS_DEFAULTS.sendScroll,
       }
     }
 
@@ -1570,9 +1676,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       root.dataset.dsmGlass = clean.glass
       root.dataset.dsmSheen = clean.sheen
       root.dataset.dsmLazyRows = clean.lazyRows
+      root.dataset.dsmSendScroll = clean.sendScroll
     }
 
-    const SETTINGS_ATTRS = ['dsmMotion', 'dsmChat', 'dsmDisclosures', 'dsmOverlays', 'dsmModel', 'dsmGlass', 'dsmSheen', 'dsmLazyRows']
+    const SETTINGS_ATTRS = ['dsmMotion', 'dsmChat', 'dsmDisclosures', 'dsmOverlays', 'dsmModel', 'dsmGlass', 'dsmSheen', 'dsmLazyRows', 'dsmSendScroll']
     const SETTINGS_VARS = ['--dsm-scale', '--dsm-blur', '--dsm-glass-alpha', '--dsm-glass-alpha-dark']
 
     function installSettings() {
@@ -1607,6 +1714,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         glassHint: '关闭后恢复不透明输入框',
         lazyRows: '对话行懒渲染（实验）',
         lazyRowsHint: '滚出视口的行只保留占位尺寸，滚回来再渲染',
+        sendScroll: '发送时视口',
+        sendScrollHint: '停在对话流上方发送消息时，视口怎么处理',
+        sendScrollSmooth: '平滑滑到底部',
+        sendScrollKeep: '保持当前位置',
+        sendScrollInstant: '直接到底部',
         blur: '玻璃模糊',
         blurHint: '数值越低，下面的内容越清楚',
         alpha: '玻璃透明度',
@@ -1638,6 +1750,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         glassHint: 'Off restores an opaque composer',
         lazyRows: 'Lazy conversation rows (experimental)',
         lazyRowsHint: 'Rows outside the viewport keep a placeholder size and render when scrolled back',
+        sendScroll: 'Viewport on send',
+        sendScrollHint: 'What happens when you send while reading above the tail',
+        sendScrollSmooth: 'Glide to the bottom',
+        sendScrollKeep: 'Stay where I am',
+        sendScrollInstant: 'Jump to the bottom',
         blur: 'Glass blur',
         blurHint: 'Lower values reveal more of what is underneath',
         alpha: 'Glass opacity',
@@ -1671,7 +1788,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
     /** One row of the settings page. */
     function SettingRow({ label, hint, control }) {
-      return React.createElement('label', {
+      return React.createElement('div', {
         style: {
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           gap: '16px', padding: '10px 0', borderTop: '0.5px solid var(--dsw-alias-border-l1)',
@@ -1682,6 +1799,52 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' },
         }, hint),
       ), control)
+    }
+
+    /**
+     * Apple-style on/off switch.
+     *
+     * A native 16px checkbox next to a 13px label reads as a form, and its hit
+     * area is the glyph itself. This keeps the state model the store already
+     * uses (the `'on'`/`'off'` strings) and stays a real button with
+     * `role="switch"`, so Enter/Space, focus and assistive technology behave
+     * exactly as before; only the paint changes: a 38×22 track with an 18px
+     * knob that travels on the same curve as every other entrance here.
+     */
+    function Switch({ checked, onChange, label }) {
+      return React.createElement('button', {
+        type: 'button', role: 'switch', 'aria-checked': checked ? 'true' : 'false',
+        'aria-label': label, onClick: () => onChange(!checked),
+        style: {
+          flex: '0 0 auto', position: 'relative', width: '38px', height: '22px',
+          padding: 0, margin: 0, borderRadius: '11px', border: 'none', cursor: 'pointer',
+          background: checked ? 'var(--dsw-alias-brand-primary)' : 'rgba(120, 120, 120, 0.34)',
+          transition: 'background-color 200ms ease', WebkitTapHighlightColor: 'transparent',
+        },
+      }, React.createElement('span', {
+        'aria-hidden': 'true',
+        style: {
+          position: 'absolute', top: '2px', left: '2px', width: '18px', height: '18px',
+          borderRadius: '50%', background: '#fff',
+          boxShadow: '0 1px 2px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(0, 0, 0, 0.06)',
+          transform: `translateX(${checked ? 16 : 0}px)`,
+          transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+        },
+      }))
+    }
+
+    /** The disclosure chevron: one right-angle corner, rotated with the panel. */
+    function Chevron({ open }) {
+      return React.createElement('span', {
+        'aria-hidden': 'true',
+        style: {
+          flex: '0 0 auto', width: '7px', height: '7px', marginRight: '5px',
+          borderRight: '1.5px solid var(--dsw-alias-label-tertiary)',
+          borderBottom: '1.5px solid var(--dsw-alias-label-tertiary)',
+          transform: `translateY(-2px) rotate(${open ? 225 : 45}deg)`,
+          transition: 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+        },
+      })
     }
 
     /** The settings.section contribution: coarse controls plus advanced detail. */
@@ -1698,9 +1861,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         return () => window.clearTimeout(timer)
       }, [value])
       const set = (key, next) => setValue(current => ({ ...current, [key]: next }))
-      const toggle = key => React.createElement('input', {
-        type: 'checkbox', checked: value[key] === 'on', style: { accentColor: 'var(--dsw-alias-brand-primary)', width: '16px', height: '16px' },
-        onChange: event => set(key, event.target.checked ? 'on' : 'off'),
+      const toggle = (key, label) => React.createElement(Switch, {
+        checked: value[key] === 'on',
+        label,
+        onChange: next => set(key, next ? 'on' : 'off'),
       })
       const slider = (key, min, max, step, unit) => React.createElement('span', {
         style: { display: 'inline-flex', alignItems: 'center', gap: '8px' },
@@ -1713,41 +1877,83 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         React.createElement('span', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', width: '42px', textAlign: 'right' } },
           `${value[key]}${unit}`),
       )
-      const segment = key => React.createElement('span', { style: { display: 'inline-flex', gap: '4px' } },
-        [['focus', t('sheenFocus')], ['always', t('sheenAlways')], ['off', t('sheenOff')]].map(([id, label]) =>
+      const segment = (key, options) => React.createElement('span', { style: { display: 'inline-flex', gap: '4px', flexWrap: 'wrap', justifyContent: 'flex-end' } },
+        options.map(([id, label]) =>
           React.createElement('button', {
             key: id, type: 'button',
+            'aria-pressed': value[key] === id ? 'true' : 'false',
             onClick: () => set(key, id),
             style: {
               padding: '4px 10px', borderRadius: '999px', border: '0.5px solid var(--dsw-alias-border-l2)',
               background: value[key] === id ? 'var(--dsw-alias-interactive-bg-hover-solid)' : 'transparent',
               color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', cursor: 'pointer',
+              transition: 'background-color 160ms ease',
             },
           }, label),
         ),
       )
       const advancedRow = (key, label, hint) => React.createElement(SettingRow, {
-        key, label, hint, control: toggle(key),
+        key, label, hint, control: toggle(key, label),
       })
       return React.createElement('div', {
         style: { display: 'flex', flexDirection: 'column', gap: '4px', padding: '4px 0 24px', maxWidth: '640px' },
       },
       React.createElement('h2', {
         style: { margin: '0 0 6px', fontSize: '16px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
-      }, 'dsh-better-UI&Motion'),
+      }, '动效&UI'),
       React.createElement('p', {
         style: { margin: '0 0 8px', fontSize: '12px', lineHeight: 1.6, color: 'var(--dsw-alias-label-secondary)' },
       }, t('description')),
-      React.createElement(SettingRow, { label: t('motion'), hint: t('motionHint'), control: toggle('motion') }),
+      React.createElement(SettingRow, { label: t('motion'), hint: t('motionHint'), control: toggle('motion', t('motion')) }),
       React.createElement(SettingRow, { label: t('scale'), hint: t('scaleHint'), control: slider('scale', 0.5, 1.5, 0.1, '×') }),
       React.createElement(SettingRow, {
-        label: t('advanced'), hint: t('advancedHint'),
-        control: React.createElement('input', {
-          type: 'checkbox', checked: advanced, style: { accentColor: 'var(--dsw-alias-brand-primary)', width: '16px', height: '16px' },
-          onChange: event => setAdvanced(event.target.checked),
-        }),
+        label: t('sendScroll'), hint: t('sendScrollHint'),
+        control: segment('sendScroll', [
+          ['smooth', t('sendScrollSmooth')],
+          ['keep', t('sendScrollKeep')],
+          ['instant', t('sendScrollInstant')],
+        ]),
       }),
-      advanced ? React.createElement('div', { style: { marginTop: '4px' } },
+      React.createElement('button', {
+        type: 'button',
+        'aria-expanded': advanced ? 'true' : 'false',
+        onClick: () => setAdvanced(current => !current),
+        style: {
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px',
+          width: '100%', padding: '10px 0', margin: 0, border: 'none',
+          borderTop: '0.5px solid var(--dsw-alias-border-l1)',
+          background: 'transparent', cursor: 'pointer', textAlign: 'left', font: 'inherit',
+          color: 'var(--dsw-alias-label-primary)',
+        },
+      },
+        React.createElement('span', { style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 } },
+          React.createElement('span', { style: { fontSize: '13px' } }, t('advanced')),
+          React.createElement('span', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, t('advancedHint')),
+        ),
+        React.createElement(Chevron, { open: advanced }),
+      ),
+      // The panel is a 0fr→1fr grid row: the container's height animates from
+      // its natural size instead of from a measured pixel value, so it opens
+      // and closes on the same curve as the rest of this plugin without
+      // reading layout, and the content is still in the DOM for the fade.
+      React.createElement('div', {
+        style: {
+          display: 'grid',
+          gridTemplateRows: advanced ? '1fr' : '0fr',
+          transition: 'grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1)',
+        },
+      }, React.createElement('div', {
+        // Collapsed content stays mounted (a height of zero, not a removal) so
+        // the row heights never re-measure mid-animation; `inert` keeps its
+        // controls out of the tab order while it is invisible.
+        inert: advanced ? undefined : '',
+        'aria-hidden': advanced ? 'false' : 'true',
+        style: {
+          minHeight: 0, overflow: 'hidden',
+          opacity: advanced ? 1 : 0,
+          transition: 'opacity 180ms linear',
+        },
+      },
         advancedRow('chat', t('chat'), t('chatHint')),
         advancedRow('disclosures', t('disclosures'), t('disclosuresHint')),
         advancedRow('overlays', t('overlays'), t('overlaysHint')),
@@ -1756,8 +1962,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         advancedRow('lazyRows', t('lazyRows'), t('lazyRowsHint')),
         React.createElement(SettingRow, { key: 'blur', label: t('blur'), hint: t('blurHint'), control: slider('blur', 4, 24, 1, 'px') }),
         React.createElement(SettingRow, { key: 'alpha', label: t('alpha'), hint: t('alphaHint'), control: slider('alpha', 20, 80, 2, '%') }),
-        React.createElement(SettingRow, { key: 'sheen', label: t('sheen'), hint: t('sheenHint'), control: segment('sheen') }),
-      ) : null,
+        React.createElement(SettingRow, { key: 'sheen', label: t('sheen'), hint: t('sheenHint'), control: segment('sheen', [['focus', t('sheenFocus')], ['always', t('sheenAlways')], ['off', t('sheenOff')]]) }),
+      )),
       React.createElement('div', { style: { display: 'flex', justifyContent: 'flex-end', paddingTop: '12px' } },
         React.createElement('button', {
           type: 'button',
@@ -1796,7 +2002,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             name: 'settings.section',
             id: 'dsh-better-ui-motion',
             order: 90,
-            label: 'dsh-better-UI&Motion',
+            // The sidebar entry is the product name, not the package name: the
+            // long `dsh-better-UI&Motion` label wrapped onto two lines in the
+            // settings rail and read as a file name there.
+            label: '动效&UI',
           }, SettingsSection))
           unregister = typeof result === 'function' ? result : null
         } catch {
@@ -3339,6 +3548,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function animateScroll(element, from, to) {
         cancelFollowGlide()
+        viewportGlideActive = true
         const start = performance.now()
         const duration = 420
         const step = now => {
@@ -3348,6 +3558,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           if (t < 1) cancel = requestAnimationFrame(step)
           else {
             cancel = null
+            viewportGlideActive = false
           }
         }
         cancel = requestAnimationFrame(step)
@@ -3358,6 +3569,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           cancelAnimationFrame(cancel)
           cancel = null
         }
+        viewportGlideActive = false
         // A gesture interrupted the glide: cancel the deferred synthetic click
         // too, otherwise the app snaps to the floor and undoes the scroll.
         if (resend !== 0) {
@@ -3515,11 +3727,27 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         dirty: new Set(),
         /** Candidates waiting for the next batch pass. */
         queued: new Set(),
+        /** Candidates that arrived as a tail append of the current turn. */
+        tail: new Set(),
       }
+
+      /** How long a send gesture counts as "this row is ours" for the stage. */
+      const SEND_WINDOW_MS = 4000
+
+      /** Throttles the "not live" log line; the host can re-render in bursts. */
+      let lastSkipDiag = 0
 
       const STAGE_TAU = 110
       const STAGE_MIN_RATE = 0.12
       const STAGE_SNAP = 0.4
+      /**
+       * How long a row takes to grow from zero the first time it is painted.
+       *
+       * Not scaled by the motion setting: the stage is the one controller whose
+       * length is also the length of the host's own follow, and a row that
+       * outlives its follow leaves the transcript parked mid-growth.
+       */
+      const STAGE_ENTER_MS = 320
       /** Height of the bottom fade band. */
       const STAGE_FADE_PX = 25
       /** Below this box height the fade is not worth painting. */
@@ -3551,11 +3779,19 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let stageWroteAt = 0
 
       function stageFade(element, px) {
-        element.style.setProperty('--dsm-stage-fade', `${Math.max(0, px).toFixed(2)}px`)
+        // The band saturates after ~150ms and is pinned at 0 through the hold
+        // phase, so most passes would re-write the same custom property and
+        // invalidate style for nothing. Reading an inline property costs no
+        // layout, so the comparison is free.
+        const value = `${Math.max(0, px).toFixed(2)}px`
+        if (element.style.getPropertyValue('--dsm-stage-fade') === value) return
+        element.style.setProperty('--dsm-stage-fade', value)
       }
 
       function stageEnd(element) {
         PERF.trace('stage.end', '')
+        const ended = stage.items.get(element)
+        if (ended !== undefined) diagPush('stage.end', { t: Math.round(ended.total), r: Math.round(ended.revealed) })
         stage.items.delete(element)
         // The gap was released at its natural value before this point; the
         // inline copy goes so the host's own rule owns it again. Dropped while
@@ -3644,6 +3880,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           measuredAt: performance.now(),
           phase: 'hold',
           holdAt: performance.now(),
+          // Already laid out at its full height: nothing to enter.
+          entered: true,
+          enterAt: 0,
+          enterFrom: 0,
+          enterTotal: 0,
           fade: 0,
           fadeFrom: 0,
           fadeAt: 0,
@@ -3660,6 +3901,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         stage.frame = 0
         PERF.frame('stage')
         const stageDone = PERF.mark('stage:frame')
+        let alive = false
         try {
         const dt = stage.lastTs === 0 ? 16 : Math.min(64, Math.max(0, now - stage.lastTs))
         stage.lastTs = now
@@ -3672,7 +3914,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // value did not change, so a frame that cannot move the box by a whole
         // pixel costs one string compare and no layout.
         const stepDt = dt
-        let alive = false
         for (const [element, item] of stage.items) {
           if (!element.isConnected) {
             stageEnd(element)
@@ -3704,20 +3945,57 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             const total = Math.max(item.total, item.revealed)
             // The gap is eased on the same pass as the height, so the row's
             // whole vertical contribution grows as one motion (see gapOf).
+            // One rate per pass: `revealRate` is a log and a division, and the
+            // gap and the height are on the same clock anyway.
+            const rate = Math.min(1, Math.max(revealRate(total, stepDt), STAGE_MIN_RATE))
             const gap = item.gap ?? 0
-            const gapRate = Math.min(1, Math.max(revealRate(total, stepDt), STAGE_MIN_RATE))
-            item.gapShown = (item.gapShown ?? 0) + (gap - (item.gapShown ?? 0)) * gapRate
+            item.gapShown = (item.gapShown ?? 0) + (gap - (item.gapShown ?? 0)) * rate
             if (Math.abs(gap - item.gapShown) < 0.2) item.gapShown = gap
             const gapText = `${Math.round(item.gapShown)}px`
             if (element.style.marginTop !== gapText) element.style.marginTop = gapText
             if (item.fadeOn) {
-              item.fade = Math.min(STAGE_FADE_PX, item.fade + (dt / STAGE_FADE_IN) * STAGE_FADE_PX)
-              stageFade(element, item.fade)
+              // The band saturates at 25px within 150ms and then holds for the
+              // rest of the growth. Re-writing the same custom property every
+              // frame invalidated style and repainted the row's mask for the
+              // whole playback; only a change of a whole pixel is a change.
+              const next = Math.min(STAGE_FADE_PX, item.fade + (dt / STAGE_FADE_IN) * STAGE_FADE_PX)
+              if (Math.round(next) !== Math.round(item.fade)) stageFade(element, next)
+              item.fade = next
             }
             const pending = total - item.revealed
             if (pending > STAGE_SNAP) {
               item.phase = 'grow'
-              item.revealed = Math.min(total, item.revealed + Math.max(pending * revealRate(total, stepDt), pending * STAGE_MIN_RATE))
+              // The first growth of a row is an entrance, not a follow. The
+              // catch-up law below is fastest at t=0 (it is an exponential), so
+              // a row that entered it revealed 12% of its height in the very
+              // first painted frame: on the user bubble that was a ~10px slice
+              // of its top edge followed by a slow crawl — a cut, not growth.
+              // An entrance runs one ease-in-out envelope from zero instead, so
+              // its first frames move a fraction of a pixel and the row is never
+              // painted taller than it earned. Every later growth of the same
+              // row (text arriving in a held row) stays on the catch-up law: it
+              // is following content, not entering.
+              if (item.entered !== true) {
+                if (item.enterAt === 0) {
+                  item.enterAt = now
+                  item.enterFrom = item.revealed
+                  item.enterTotal = total
+                }
+                const span = item.enterTotal - item.enterFrom
+                const elapsed = Math.max(0, now - item.enterAt)
+                const progress = Math.min(1, elapsed / STAGE_ENTER_MS)
+                if (span > 0) {
+                  const eased = 0.5 - 0.5 * Math.cos(Math.PI * progress)
+                  const wanted = item.enterFrom + span * eased
+                  if (wanted > item.revealed) item.revealed = Math.min(total, wanted)
+                }
+                if (progress >= 1) {
+                  item.entered = true
+                  item.enterAt = 0
+                }
+              } else {
+                item.revealed = Math.min(total, item.revealed + Math.max(pending * rate, pending * STAGE_MIN_RATE))
+              }
               // Whole pixels: a fractional clamp re-lays-out the row and
               // everything under it on half-pixel boundaries every pass, which
               // is what makes the text shimmer while it grows.
@@ -3744,7 +4022,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
                 element.style.maxHeight = held
                 stageWroteAt = now
               }
-              stageFade(element, 0)
+              // Only when the band is actually up. A held row is re-pinned on
+              // every frame of an answer, and writing an identical custom
+              // property each time invalidates style — and, because the row is
+              // masked, repaints its mask — for the whole length of the turn.
+              if (item.fade !== 0) {
+                item.fade = 0
+                stageFade(element, 0)
+              }
               stagePayOwed(element, item)
               continue
             }
@@ -3777,6 +4062,18 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         }
         if (alive) stage.frame = requestAnimationFrame(stageTick)
         else stage.lastTs = 0
+        } catch (error) {
+          // A throw inside the playback used to end the frame loop for the rest
+          // of the session while leaving every staged row clamped, which reads
+          // exactly like "the row froze showing its top edge and every later
+          // animation stopped". Release the clamps instead of holding them, and
+          // keep the reason where it can be read afterwards.
+          diagPush('stage.threw', {
+            m: String((error && error.message) || error),
+            s: String((error && error.stack) || '').slice(0, 600),
+            items: stage.items.size,
+          })
+          stageClearAll()
         } finally { stageDone() }
       }
 
@@ -3825,10 +4122,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // candidates. The answer cannot change meaningfully within 150ms.
         if (now - liveCheckedAt < 150) return now < liveUntil || liveCached
         liveCheckedAt = now
+        // One tree walk, not three: the DOM is large and this runs on a timer.
         liveCached = bridge !== null
-          || document.querySelector('[data-streaming]') !== null
-          || document.querySelector('[data-chat-running]') !== null
-          || document.querySelector('[data-holding]') !== null
+          || document.querySelector('[data-streaming], [data-chat-running], [data-holding]') !== null
         if (liveCached) liveUntil = now + LIVE_TAIL_MS
         return liveCached || now < liveUntil
       }
@@ -3919,7 +4215,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function flushStageQueue() {
         const candidates = [...stage.queued]
+        // Snapshot and drop the tail marks with the batch: they only describe
+        // this delivery.
+        const tailNow = new Set(stage.tail)
         stage.queued.clear()
+        stage.tail.clear()
         if (candidates.length === 0) return
         if (off()) { PERF.trace('stage.skip', 'motion off'); return }
         if (!turnActive()) {
@@ -3931,34 +4231,55 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           // genuinely not live (a history load) the rows simply appear at their
           // natural height: no entrance is always better than a late one.
           liveCheckedAt = 0
-          if (!turnActive()) {
+          // A send is a send even before anything on screen says so. The echo
+          // row is committed by the gesture, on a transcript that has no
+          // `[data-streaming]` / `[data-chat-running]` marker yet, and with the
+          // bridge closed again by the time the row lands. Without its own
+          // claim that row was painted at full height and the follow jumped by
+          // exactly its height in a single frame — the stutter felt right after
+          // sending, in the input box.
+          const claimed = sendSignal.recent(SEND_WINDOW_MS)
+          if (!turnActive() && !(claimed && candidates.some(element => tailNow.has(element)))) {
             PERF.trace('stage.skip', `not live (${candidates.length})`)
+            const now = performance.now()
+            if (now - lastSkipDiag >= 500) {
+              lastSkipDiag = now
+              diagPush('batch.skip', { c: candidates.length, claimed: claimed ? 1 : 0, tail: tailNow.size })
+            }
             return
           }
         }
         const ready = []
+        const why = []
         for (const element of candidates) {
-          if (stage.items.has(element) || element.hasAttribute(STAGED)) continue
-          if (!element.isConnected) continue
-          if (!inTranscript(element)) { PERF.trace('stage.skip', 'not transcript'); continue }
-          if (element.hasAttribute('data-dsm-first-token')) continue
-          if (element.hasAttribute('data-dsm-send-spacer')) continue
+          const label = (element.getAttribute('data-chat-flow-kind') || element.tagName).slice(0, 12)
+          if (stage.items.has(element) || element.hasAttribute(STAGED)) { why.push(label + ':staged'); continue }
+          if (!element.isConnected) { why.push(label + ':gone'); continue }
+          if (!inTranscript(element)) { why.push(label + ':outside'); PERF.trace('stage.skip', 'not transcript'); continue }
+          if (element.hasAttribute('data-dsm-first-token')) { why.push(label + ':token'); continue }
+          if (element.hasAttribute('data-dsm-send-spacer')) { why.push(label + ':spacer'); continue }
           // The host's own fold batch owns this row's height inline; a second
           // clamp on it would fight the transition and strand its cleanup.
-          if (element.hasAttribute('data-chat-motion')) { PERF.trace('stage.skip', 'host fold'); continue }
+          if (element.hasAttribute('data-chat-motion')) { why.push(label + ':hostfold'); PERF.trace('stage.skip', 'host fold'); continue }
           // An element inside one already playing would be clipped twice.
-          if (element.parentElement !== null && element.parentElement.closest(`[${STAGED}]`) !== null) continue
+          if (element.parentElement !== null && element.parentElement.closest(`[${STAGED}]`) !== null) { why.push(label + ':inner'); continue }
           // A node inside a row is content, not a row. Clamping it shrinks the
           // parent row and then grows it back — the jitter seen when an answer
           // is appended. Rows and top-level cards play; text blocks inside a
           // row belong to the paragraph reveal.
           if (!element.hasAttribute('data-chat-flow-kind')
             && element.closest('[data-chat-flow-kind]') !== null) {
+            why.push(label + ':inrow')
             PERF.trace('stage.skip', 'inside a row')
             continue
           }
           ready.push(element)
+          why.push(label + ':ok')
         }
+        // A skipped delivery can repeat hundreds of times a second while the
+        // host re-renders; the log is a ring buffer, and flooding it evicts the
+        // send timeline this exists for.
+        diagPush('batch', { c: candidates.length, r: ready.length, why: why.slice(0, 8) })
         if (ready.length === 0) return
         // Read pass: no writes between these, so only the first read can force
         // a layout.
@@ -3970,9 +4291,19 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           const row = element.hasAttribute('data-chat-flow-kind')
           // Tiny rows (action buttons, separators) read better when they simply
           // appear; playing them would just add flicker. A flow row is always
-          // played even when it was inserted empty and fills a frame later —
-          // that is exactly the case of the user bubble.
-          if (row) { beginStage(element, Math.max(heights[index], 12), gaps[index]); continue }
+          // played, even when the host inserted it empty and fills it a commit
+          // later — that is exactly the case of the user bubble, and the height
+          // is then genuinely zero.
+          //
+          // `Math.max(height, 12)` used to stand in for that zero, and it is
+          // the whole "the bubble appears with its top edge already there"
+          // defect: the empty row grew its box to 12px (nothing painted yet,
+          // so nothing looked wrong), the bubble landed inside a box that was
+          // already 12px tall, and its first paint was the top 12px of the
+          // bubble — a hard slice — before the growth resumed. A zero total
+          // keeps the box clamped at zero, and the batch that fills the row in
+          // measures the real height and starts the entrance from there.
+          if (row) { beginStage(element, heights[index], gaps[index]); continue }
           // Only block-level cards play outside a row. Icons and inline nodes
           // (svg/path/span inside a tool card) were being staged and animated
           // as if they were content.
@@ -3987,6 +4318,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function beginStage(element, total, gap) {
         PERF.trace('stage.begin', `${element.getAttribute('data-chat-flow-kind') || element.tagName.toLowerCase()} ${total.toFixed(0)}px`)
+        diagPush('stage.begin', {
+          k: element.getAttribute('data-chat-flow-kind') || element.tagName.toLowerCase(),
+          t: Math.round(total),
+          g: Math.round(gap),
+        })
         // Only the current tail row can still grow; a newer row takes over.
         releaseHeld(element)
         element.setAttribute(STAGED, '')
@@ -4008,6 +4344,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           revealed: 0,
           measuredAt: 0,
           phase: 'grow',
+          /** Set once the entrance envelope landed; later growth follows. */
+          entered: false,
+          enterAt: 0,
+          enterFrom: 0,
+          enterTotal: 0,
           fade: 0,
           fadeFrom: 0,
           fadeAt: 0,
@@ -4055,6 +4396,21 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function clearBridge() {
         pendingBridge = null
+        dropBridge()
+      }
+
+      /**
+       * Release the running bridge, leaving a pending reservation alone.
+       *
+       * `beginBridge` used to call `clearBridge()` — which also nulls
+       * `pendingBridge` — and only then read `pendingBridge`. Every send
+       * therefore found `prep === null` and returned before inserting the
+       * spacer, so the whole reservation (the pin, the payout, the residual,
+       * the spacer that keeps the seat height constant) never ran: a send at
+       * the floor was accompanied by the collapse's own clamp, which is the
+       * transcript moving by exactly the height the card gave back.
+       */
+      function dropBridge() {
         if (bridge === null) return
         if (bridge.timer !== 0) clearTimeout(bridge.timer)
         if (bridge.settle !== 0) clearTimeout(bridge.settle)
@@ -4110,7 +4466,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       /** Phase 1 (microtask): reserve the coming collapse. */
       function beginBridge() {
-        clearBridge()
+        dropBridge()
         const prep = pendingBridge
         pendingBridge = null
         if (prep === null || scrollEl === null) return
@@ -4182,6 +4538,57 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         current.spacerAnim = null
       }
 
+      /** The one frame holder for the post-send settle. */
+      const settleGlide = { frame: 0 }
+
+      function cancelSettleGlide() {
+        if (settleGlide.frame === 0) return
+        cancelAnimationFrame(settleGlide.frame)
+        settleGlide.frame = 0
+      }
+
+      /**
+       * End a send with the new row fully visible.
+       *
+       * The reservation keeps the viewport still while the composer collapses,
+       * which is right — but the collapse also moves the floor by exactly the
+       * height the card gave back, and the new row is the last thing in the
+       * scroll content. If anything leaves the viewport short of the floor (the
+       * host's own follow is the usual suspect), what the reader gets is a
+       * bubble with its bottom half behind the composer: "it shows a slice and
+       * then nothing moves", and only when the draft was more than one line,
+       * because only then does the composer give any height back.
+       *
+       * So the end of the send owns its own ending, on the same curve as the
+       * back-to-bottom button.
+       */
+      function settleAtFloor() {
+        if (scrollEl === null || !scrollEl.isConnected) return
+        const from = readTop(scrollEl)
+        if (floorOf(scrollEl) - from <= 1) return
+        cancelSettleGlide()
+        const started = performance.now()
+        holdViewport(SEND_GLIDE_MS + 160)
+        const step = now => {
+          settleGlide.frame = 0
+          if (scrollEl === null || !scrollEl.isConnected) return
+          const progress = Math.min(1, Math.max(0, (now - started) / SEND_GLIDE_MS))
+          const eased = progress < 0.5
+            ? 4 * progress * progress * progress
+            : 1 - Math.pow(-2 * progress + 2, 3) / 2
+          const floor = floorOf(scrollEl)
+          if (progress >= 1) {
+            writeTop(scrollEl, floor)
+            atBottom = true
+            atBottomAt = performance.now()
+            return
+          }
+          writeTop(scrollEl, from + (floor - from) * eased)
+          settleGlide.frame = requestAnimationFrame(step)
+        }
+        settleGlide.frame = requestAnimationFrame(step)
+      }
+
       /** Track the card's loss and mirror it into the spacer. */
       function trackBridge(height) {
         if (bridge === null) return
@@ -4218,6 +4625,33 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         return true
       }
 
+      /**
+       * Phase 2: find the new user row in one delivery and hand it to the bridge.
+       *
+       * The host may insert the row directly or inside a wrapper, so the node
+       * and its descendants are both matched — missing it leaves the bridge
+       * holding until its timeout, and missing it while the reader is at the
+       * floor leaves the viewport short of the tail for the whole send.
+       * @param {MutationRecord[]} records - one delivery.
+       * @returns {boolean} true when the bridge took over this insertion.
+       */
+      function landBridgeIfLanded(records) {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeType !== 1 || !(node instanceof Element)) continue
+            const row = node.matches('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')
+              ? node
+              : node.querySelector('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')
+            if (row === null) continue
+            const style = getComputedStyle(row)
+            return landBridge(row, row.getBoundingClientRect().height
+              + (Number.parseFloat(style.marginTop) || 0)
+              + (Number.parseFloat(style.marginBottom) || 0))
+          }
+        }
+        return false
+      }
+
       /** Phase 3: pay the compensation back, then glide upward once. */
       function finishBridge(settled) {
         if (bridge === null) return
@@ -4238,6 +4672,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (current.settle !== 0) clearTimeout(current.settle)
         if (current.frame !== 0) cancelAnimationFrame(current.frame)
         bridge = null
+        // The reader was parked at the tail and no gesture has taken over since:
+        // the send has to end with the new row in view, whatever the host's
+        // follow did while the composer was collapsing.
+        if (current.pinned && performance.now() - gestureAt > 400) settleAtFloor()
         // Hand the spacer back at the height it already shows, so releasing the
         // animation cannot collapse it for the frame before the payout starts.
         stopSpacerAnim(current)
@@ -4300,6 +4738,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        * ghost and releases the reservation without a single visible frame.
        */
       function fadeText(event) {
+        // Recorded before any early return: the gesture is the claim, even if
+        // this path cannot animate anything.
+        sendSignal.note()
         const panel = card()
         if (panel === null) return
         const editor = panel.querySelector('[contenteditable="true"]')
@@ -4315,6 +4756,21 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           // Keep the reservation: the collapse still clamps the viewport even
           // with every animation off. It settles when the row lands (or on the
           // timeout) and only the upward glide is skipped.
+          //
+          // It has to be started here, because this return skips `confirm()`
+          // — and the prep would then stay latched for the rest of the session,
+          // which `turnActive()` reads as "a send is in flight".
+          const settle = () => {
+            try {
+              if (event !== undefined && event.defaultPrevented) { pendingBridge = null; return }
+              beginBridge()
+            } catch {
+              pendingBridge = null
+            }
+          }
+          if (event === undefined) settle()
+          else if (typeof queueMicrotask === 'function') queueMicrotask(settle)
+          else Promise.resolve().then(settle)
           return
         }
         PERF.read('enter:rect')
@@ -4444,6 +4900,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           // The spacer goes in here: after the host commit, before paint, so
           // the collapse cannot clamp the viewport and a blocked send never
           // inserts anything.
+          // The viewport claim goes first: it has to shadow the property the
+          // host is about to assign, and that commit can land in the same
+          // microtask checkpoint as this one.
+          diagStartSend()
+          beginSendView()
           beginBridge()
           // The composer now eases from its pinned pre-send height down to the
           // natural one — one animation, one owner, no re-expand — but only
@@ -4650,7 +5111,15 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (draftWatchTimer !== 0) { clearTimeout(draftWatchTimer); draftWatchTimer = 0 }
       }
 
-      function easeCardHeight() {
+      /**
+       * Ease the composer card to its new height.
+       *
+       * @param {number} [height] - the height from the ResizeObserver record.
+       *   Passing it keeps this off the layout path: a `getBoundingClientRect`
+       *   here forces a full layout of the card on every keystroke that wraps a
+       *   line, inside a callback that already ran after layout.
+       */
+      function easeCardHeight(height) {
         PERF.frame('card:ease')
         const easeDone = PERF.mark('card:ease')
         try {
@@ -4658,7 +5127,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (panel === null || off()) return
         // A send owns the scrollport until its collapse settles.
         if (composerPin !== null || heightAnim !== null) { PERF.trace('composer.ease.skip', 'busy'); return }
-        const to = panel.getBoundingClientRect().height
+        const to = typeof height === 'number' && height > 0 ? height : panel.getBoundingClientRect().height
         const from = lastHeight
         lastHeight = to
         if (Math.abs(to - from) < 2) return
@@ -4710,6 +5179,15 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const target = event.target
         if (!(target instanceof Element)) return
         const panel = card()
+        if (event.key === 'Enter') {
+          diagPush('enter', {
+            p: panel === null ? 0 : 1,
+            c: panel !== null && panel.contains(target) ? 1 : 0,
+            s: event.shiftKey ? 1 : 0,
+            tg: target.tagName + (target.isContentEditable ? '*' : ''),
+            tx: panel === null ? -1 : (panel.querySelector('[contenteditable="true"]')?.textContent ?? '').length,
+          })
+        }
         if (panel === null || !panel.contains(target)) return
         if (event.key !== 'Enter') {
           syncDraftScroll()
@@ -4755,6 +5233,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       let scrollEl = null
       let atBottom = true
+      /** When the reader last touched the scroller with a real gesture. */
+      let gestureAt = 0
+      /** When `atBottom` was last recomputed from layout. */
+      let atBottomAt = 0
+      /** How long a gesture keeps the floor comparison live. */
+      const GESTURE_MS = 350
+      /** Longest the cached floor answer may go unsampled. */
+      const SAMPLE_MS = 250
 
       /* ------------------------------------------------------------------ *
        * Live follow glide.
@@ -4990,16 +5476,338 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        * there is no scroll animation left to cancel.
        */
       function releaseReveal() {
+        // A wheel or touch means the reader is moving the viewport themselves:
+        // the floor answer has to be fresh again from now on.
+        gestureAt = performance.now()
+        // A gesture also ends any send-time claim on the viewport, whatever
+        // half of it was still running.
+        cancelSettleGlide()
+        endSendView(true)
         if (bridge !== null) finishBridge(false)
       }
 
       function detachScroller() {
+        cancelSettleGlide()
+        endSendView(true)
         detachGlide()
         if (scrollEl === null) return
         scrollEl.removeEventListener('scroll', trackScroll)
         scrollEl.removeEventListener('wheel', releaseReveal)
         scrollEl.removeEventListener('touchstart', releaseReveal)
         scrollEl = null
+      }
+
+      /* ------------------------------------------------------------------ *
+       * Send-time viewport ownership.
+       *
+       * The host has exactly one answer to "a message was sent": put the
+       * viewport on the tail. Two paths reach it — a native smooth scroll when
+       * completed turns are deferred, and a bare `scroller.scrollTop = floor`
+       * otherwise — and the default profile (`collapseTiming: 'completion'`)
+       * takes the second one for every send. From above the tail that is a
+       * hard cut: the reader is looking at turn 12 and the app teleports them
+       * to turn 20 the moment they press Enter.
+       *
+       * There is no hook for it, but the write itself is interceptable: the
+       * host assigns the `scrollTop` PROPERTY, so an own property on the
+       * scroller shadows `Element.prototype`'s accessor. The shim exists only
+       * for the length of one send and is removed afterwards, so nothing else
+       * in the app can ever see it, and everything this controller writes goes
+       * through the prototype accessor instead.
+       *
+       * The two behaviours come from the settings:
+       *   - `smooth` — the jump is refused and replaced with the same eased
+       *     scroll the back-to-bottom button runs (420ms, cubic in-out). The
+       *     host ends up believing it followed normally, so streaming keeps
+       *     following the tail afterwards.
+       *   - `keep` — the jump is refused and the reader stays exactly where
+       *     they are. The host has to be told that, or it re-jumps on the next
+       *     content resize: one invisible 1px nudge makes the app sample a
+       *     scroll that is not its own, and 500ms later it publishes
+       *     `followingTail: false` by itself.
+       * ------------------------------------------------------------------ */
+      /** A smaller move than this is the host keeping the tail in view. */
+      const SEND_JUMP_MIN = 12
+      /** The back-to-bottom glide: one duration, one curve, shared. */
+      const SEND_GLIDE_MS = 420
+      /** How long one send may own the viewport, at most. */
+      const SEND_VIEW_MS = 1600
+      /** When the `keep` nudge fires, and when the pixel comes back. */
+      const SEND_NUDGE_MS = 130
+      const SEND_RESTORE_MS = 900
+
+      /** @type {{mode: 'smooth'|'keep', from: number, until: number, frame: number, endTimer: number, timer: number, timer2: number, nudged: boolean, glide: boolean} | null} */
+      let sendView = null
+      /** The element wearing the scrollTop shim, and what was under it. */
+      let shimTarget = null
+      let shimPrevious = null
+      let shimHadOwn = false
+
+      const rawScrollTop = (() => {
+        if (typeof Element === 'undefined' || Element.prototype === undefined) return null
+        const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')
+        if (descriptor === undefined || typeof descriptor.get !== 'function' || typeof descriptor.set !== 'function') return null
+        return descriptor
+      })()
+
+      function readTop(element) {
+        if (rawScrollTop === null) return element.scrollTop
+        try { return rawScrollTop.get.call(element) } catch { return element.scrollTop }
+      }
+
+      function writeTop(element, value) {
+        if (rawScrollTop === null) { element.scrollTop = value; return }
+        try { rawScrollTop.set.call(element, value) } catch { element.scrollTop = value }
+      }
+
+      function floorOf(element) {
+        return Math.max(0, element.scrollHeight - element.clientHeight)
+      }
+
+      /** The chosen behaviour, read from the root data attribute the settings set. */
+      function sendScrollMode() {
+        if (typeof document === 'undefined') return 'instant'
+        const value = document.documentElement.dataset.dsmSendScroll
+        return value === 'smooth' || value === 'keep' ? value : 'instant'
+      }
+
+      /* --- field diagnostics for one send ---------------------------------- */
+
+      let diagTimer = 0
+
+      /** The newest user row of the transcript, if there is one. */
+      function diagRow() {
+        const scope = boundFlowEl ?? document
+        const rows = scope.querySelectorAll('[data-chat-flow-kind="user"]')
+        return rows.length === 0 ? null : rows[rows.length - 1]
+      }
+
+      function diagSample(tag) {
+        try {
+          const row = diagRow()
+          const item = row === null ? undefined : stage.items.get(row)
+          const bubble = row === null ? null : row.querySelector('[data-message-bubble]')
+          diagPush(tag, {
+            mode: sendScrollMode(),
+            live: turnActive() ? 1 : 0,
+            n: stage.items.size,
+            f: stage.frame !== 0 ? 1 : 0,
+            owed: stage.owed === null ? 0 : 1,
+            view: scrollEl === null ? null
+              : [Math.round(readTop(scrollEl)), Math.round(floorOf(scrollEl)), scrollEl.clientHeight],
+            br: bridge === null ? null
+              : [bridge.landed ? 1 : 0, Math.round(bridge.drop), bridge.pinned ? 1 : 0],
+            row: row === null ? null : [
+              row.hasAttribute('data-dsm-staged') ? 1 : 0,
+              row.style.maxHeight || '-',
+              Math.round(row.getBoundingClientRect().height),
+              row.scrollHeight,
+              bubble === null ? -1 : Math.round(bubble.getBoundingClientRect().height),
+            ],
+            it: item === undefined || item === null ? null
+              : [item.phase, Math.round(item.total), Math.round(item.revealed), item.entered === true ? 1 : 0],
+          })
+        } catch (error) {
+          diagPush('sample.threw', { m: String((error && error.message) || error) })
+        }
+      }
+
+      /** Sample one send for 1.4s: the whole reveal happens inside that. */
+      function diagStartSend() {
+        if (typeof window === 'undefined') return
+        if (diagTimer !== 0) { clearInterval(diagTimer); diagTimer = 0 }
+        const started = performance.now()
+        diagSample('send.gesture')
+        diagTimer = window.setInterval(() => {
+          const elapsed = Math.round(performance.now() - started)
+          diagSample(`send.${elapsed}`)
+          if (elapsed >= 1400) { clearInterval(diagTimer); diagTimer = 0 }
+        }, 100)
+      }
+
+      function installScrollShim(element) {
+        if (shimTarget === element || rawScrollTop === null) return
+        removeScrollShim()
+        let previous = null
+        let hadOwn = false
+        try {
+          previous = Object.getOwnPropertyDescriptor(element, 'scrollTop') ?? null
+          hadOwn = previous !== null
+        } catch {
+          previous = null
+          hadOwn = false
+        }
+        const fallback = previous
+        try {
+          Object.defineProperty(element, 'scrollTop', {
+            configurable: true,
+            enumerable: previous === null ? false : previous.enumerable === true,
+            get() {
+              if (fallback !== null && typeof fallback.get === 'function') return fallback.get.call(this)
+              return rawScrollTop.get.call(this)
+            },
+            set(value) {
+              if (interceptHostScroll(this, value)) return
+              if (fallback !== null && typeof fallback.set === 'function') fallback.set.call(this, value)
+              else rawScrollTop.set.call(this, value)
+            },
+          })
+        } catch {
+          return
+        }
+        shimTarget = element
+        shimPrevious = previous
+        shimHadOwn = hadOwn
+      }
+
+      function removeScrollShim() {
+        if (shimTarget === null) return
+        const target = shimTarget
+        const previous = shimPrevious
+        const hadOwn = shimHadOwn
+        shimTarget = null
+        shimPrevious = null
+        shimHadOwn = false
+        try {
+          if (hadOwn && previous !== null) Object.defineProperty(target, 'scrollTop', previous)
+          else delete target.scrollTop
+        } catch {
+          // Element detached, or the host took the property back: either way
+          // the shim is no longer ours to remove.
+        }
+      }
+
+      /**
+       * The one decision the shim makes.
+       * @param {Element} element - the scroller being written to.
+       * @param {number} value - the position the host asked for.
+       * @returns {boolean} true when the write must not happen.
+       */
+      function interceptHostScroll(element, value) {
+        const view = sendView
+        if (view === null || element !== scrollEl) return false
+        if (typeof value !== 'number' || !Number.isFinite(value)) return false
+        const now = performance.now()
+        if (now > view.until) { endSendView(false); return false }
+        const from = readTop(element)
+        // The reader asked to go to the bottom (the back-to-bottom button): its
+        // tween wins over this claim, which only exists to catch the host's own
+        // send follow.
+        if (viewportGlideActive && !view.glide) return false
+        // Small moves are the host keeping the tail in view (one line of a
+        // stream); those are exactly what a reader expects and are left alone.
+        if (Math.abs(value - from) < SEND_JUMP_MIN) return false
+        // Upward is never a follow: leave the reader's own scroll alone.
+        if (value < from) return false
+        if (view.mode === 'keep') return true
+        if (view.glide) return true
+        beginGlide(view, from)
+        return true
+      }
+
+      /** The back-to-bottom glide, run for a send instead of a button. */
+      function beginGlide(view, from) {
+        view.glide = true
+        view.until = performance.now() + SEND_GLIDE_MS + 400
+        const started = performance.now()
+        // Our own controllers stay out of the way for the length of it: the
+        // flow glide and the paragraph pin would otherwise chase our writes.
+        holdViewport(SEND_GLIDE_MS + 160)
+        const step = now => {
+          if (sendView !== view || scrollEl === null) { view.frame = 0; return }
+          if (!scrollEl.isConnected) { view.frame = 0; endSendView(true); return }
+          const progress = Math.min(1, Math.max(0, (now - started) / SEND_GLIDE_MS))
+          const eased = progress < 0.5
+            ? 4 * progress * progress * progress
+            : 1 - Math.pow(-2 * progress + 2, 3) / 2
+          // The floor is re-read every frame: an answer may already be
+          // streaming into the tail while this runs, and the glide lands on
+          // where the floor is, not on where it was at the send.
+          const floor = floorOf(scrollEl)
+          if (progress >= 1) {
+            view.frame = 0
+            writeTop(scrollEl, floor)
+            atBottom = true
+            atBottomAt = performance.now()
+            endSendView(true)
+            return
+          }
+          writeTop(scrollEl, from + (floor - from) * eased)
+          view.frame = requestAnimationFrame(step)
+        }
+        view.frame = requestAnimationFrame(step)
+      }
+
+      /**
+       * Claim the viewport for one send, when the reader is above the tail.
+       *
+       * Runs from the microtask that confirms the send and therefore before the
+       * host commits it, so the jump it is about to make is already covered.
+       */
+      function beginSendView() {
+        endSendView(true)
+        if (scrollEl === null || !scrollEl.isConnected) return
+        const mode = sendScrollMode()
+        if (mode === 'instant') return
+        const from = readTop(scrollEl)
+        // At the tail there is nothing to own: the follow is doing what the
+        // reader wants, and the stage already reveals the new row.
+        if (floorOf(scrollEl) - from <= SEND_JUMP_MIN) return
+        const now = performance.now()
+        sendView = {
+          mode,
+          from,
+          until: now + SEND_VIEW_MS,
+          frame: 0,
+          endTimer: 0,
+          timer: 0,
+          timer2: 0,
+          nudged: false,
+          glide: false,
+        }
+        installScrollShim(scrollEl)
+        // The claim must never outlive the send on its own: the shim shadows
+        // `scrollTop`, and a shim nobody removes turns the back-to-bottom
+        // button into a no-op. The window closes on time even when the host
+        // never writes at all.
+        sendView.endTimer = window.setTimeout(() => {
+          if (sendView !== null && sendView.mode === 'smooth' && sendView.glide) return
+          if (sendView !== null) endSendView(false)
+        }, SEND_VIEW_MS)
+        if (mode !== 'keep') return
+        const view = sendView
+        view.timer = window.setTimeout(() => {
+          view.timer = 0
+          if (sendView !== view || scrollEl === null) return
+          view.nudged = true
+          // One pixel: far below anything a reader can see, far above the
+          // half-pixel the app needs to call a scroll its own.
+          writeTop(scrollEl, view.from + 1)
+          view.timer2 = window.setTimeout(() => {
+            view.timer2 = 0
+            if (sendView !== view || scrollEl === null) return
+            if (Math.abs(readTop(scrollEl) - (view.from + 1)) <= 2) writeTop(scrollEl, view.from)
+          }, SEND_RESTORE_MS)
+        }, SEND_NUDGE_MS)
+      }
+
+      /** Drop the claim, the shim and every pending step of it. */
+      function endSendView(quiet) {
+        const view = sendView
+        if (view === null) return
+        sendView = null
+        if (view.endTimer !== 0) clearTimeout(view.endTimer)
+        if (view.timer !== 0) clearTimeout(view.timer)
+        if (view.timer2 !== 0) clearTimeout(view.timer2)
+        if (view.frame !== 0) cancelAnimationFrame(view.frame)
+        view.frame = 0
+        removeScrollShim()
+        // A `keep` that had to refuse a jump may still be one pixel off if the
+        // gesture arrived inside the nudge window.
+        if (!quiet && view.mode === 'keep' && view.nudged && scrollEl !== null
+          && Math.abs(readTop(scrollEl) - (view.from + 1)) <= 2) {
+          writeTop(scrollEl, view.from)
+        }
       }
 
       function attachScroller(element) {
@@ -5015,15 +5823,20 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function trackScroll() {
         if (scrollEl === null) return
-        // Event-driven bridge pin. A per-frame rAF used to read scrollTop, and
-        // reading it forces a layout — on a long transcript that is ~30ms per
-        // frame. Reacting to the app's own scroll event costs nothing when
-        // nobody scrolls.
-        if (bridge !== null && bridge.pinned && bridge.drop > 0.5
-          && scrollTopNow(scrollEl) !== bridge.anchor) {
-          setScrollTopNow(scrollEl, bridge.anchor)
-          return
-        }
+        // The send bridge no longer pins the scroll position.
+        //
+        // It used to force `scrollTop` back to its pre-send value on every
+        // scroll event while the reservation was up. Two things were wrong with
+        // that. The spacer inside the composer seat already keeps the scroll
+        // content at a constant height, so the follow has nothing to correct
+        // — the pin guarded a jump that no longer exists. And a pin is a lie to
+        // the host: it sees a scroll it did not make, decides the reader took
+        // over, and publishes `followingTail: false` — after which nothing
+        // follows the answer and the new row is left half behind the composer.
+        // That is exactly the "it shows a slice of the bubble and then nothing
+        // moves" report, and it only happened when the composer had more than
+        // one line, because only then does the seat give any height back
+        // (`drop > 0.5`).
         // Conversation surface remounted under us: rebind instead of letting
         // the stage manager go silently blind on a detached scroller.
         if (boundFlowEl !== null && !boundFlowEl.isConnected) {
@@ -5033,8 +5846,18 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // A collapse owns the viewport while it runs. `atBottom` cannot change
         // under it, and recomputing it costs three layout reads on every scroll
         // event the collapse's own clamp emits — the thrash this path exists to
-        // avoid. The bridge pin above still runs.
+        // avoid.
         if (heightAnim !== null || composerPin !== null) return
+        // The host follows the tail by assigning `scrollTop` on every content
+        // resize, so during an answer a scroll event arrives on almost every
+        // frame — and the comparison below reads `scrollHeight`, which forces a
+        // layout on a frame that has just written one (the stage's clamp). Only
+        // a reader gesture can change *whether* we are at the bottom; while the
+        // follow owns the viewport the answer cannot change, so it is sampled
+        // instead of recomputed on every event.
+        const now = performance.now()
+        if (now - gestureAt > GESTURE_MS && now - atBottomAt < SAMPLE_MS) return
+        atBottomAt = now
         atBottom = scrollTopNow(scrollEl) + scrollEl.clientHeight >= scrollEl.scrollHeight - 8
         // Release a bridge residual only once the reader is off the floor, so
         // the shrink it causes can never clamp the viewport.
@@ -5072,12 +5895,21 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         attachGlide()
         if (flowObserver !== null) flowObserver.disconnect()
         flowObserver = new MutationObserver(records => {
-          // Another conversation may have been committed under these records.
-          // Deciding that HERE — before anything is measured, clamped or
-          // adopted — is what keeps the incoming transcript from being treated
-          // as the live tail of the one that just went away, and it costs one
-          // `isConnected` check when nothing was replaced.
-          if (transcriptSignal.sync()) return
+          // A replaced transcript is announced before anything is measured,
+          // clamped or adopted — that is what keeps the incoming transcript from
+          // being treated as the live tail of the one that just went away, and
+          // it costs one `isConnected` check when nothing was replaced.
+          //
+          // The send bridge is the exception: its row landing is geometry the
+          // bridge has to learn even when the same delivery also replaces the
+          // transcript. That is the first message of a new conversation — the
+          // hero screen becomes a session in the very commit that adds the
+          // bubble — and swallowing it left the bridge "not landed" for its
+          // whole 1.2s window, which is what kept the viewport from following
+          // the new row.
+          const replaced = transcriptSignal.sync()
+          if (bridge !== null) landBridgeIfLanded(records)
+          if (replaced) return
           PERF.frame('flow:mutate')
           PERF.count('flow:mutate', records.length)
           if (stage.items.size > 0) {
@@ -5107,29 +5939,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           }
           const flowDone = PERF.mark('flow:mutate')
           try {
-          // Phase 2 of the send bridge: the new user row just landed. It is
-          // geometry, not an animation, so it runs before the motion guard,
-          // and the bridge owns this insertion's scroll work.
-          let bridgeOwnsReveal = false
-          if (bridge !== null) {
-            outer: for (const record of records) {
-              for (const node of record.addedNodes) {
-                if (node.nodeType !== 1 || !(node instanceof Element)) continue
-                // The host may insert the row directly or inside a wrapper, so
-                // match the node and its descendants — missing this would leave
-                // the bridge holding until its timeout and then snapping.
-                const row = node.matches('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')
-                  ? node
-                  : node.querySelector('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')
-                if (row === null) continue
-                const style = getComputedStyle(row)
-                bridgeOwnsReveal = landBridge(row, row.getBoundingClientRect().height
-                  + (Number.parseFloat(style.marginTop) || 0)
-                  + (Number.parseFloat(style.marginBottom) || 0))
-                break outer
-              }
-            }
-          }
           if (off()) return
           if (boundFlowEl !== null && !boundFlowEl.isConnected) {
             bindFlow()
@@ -5176,9 +5985,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
               }
               PERF.trace('dom.add', node.tagName.toLowerCase()
                 + (node.getAttribute('data-chat-flow-kind') ? ':' + node.getAttribute('data-chat-flow-kind') : ''))
-              // Rows arriving inside an expanded process group keep the host
-              // behaviour: the group already animates its own height.
-              if (node.closest('[data-step-process-content]') !== null) continue
+              // Rows inside an expanded process group are staged like any other
+              // row. They used to be left to the host on the theory that the
+              // group animates its own height; measured frame by frame, it does
+              // not — each tool row landed at full height and the follow stepped
+              // by one row (~21px) per insertion, which is the staircase seen in
+              // the first 250ms after a send. A row that sits inside an already
+              // staged box is still skipped by the guard below.
               // The live window already separates new content from history:
               // paging older history and session loads never pass turnActive().
               // Requiring a tail append here dropped the user row whenever the
@@ -5190,6 +6003,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
               // wins, so nothing is clipped twice.
               if (node.parentElement !== null
                 && node.parentElement.closest('[data-dsm-staged]') !== null) continue
+              if (tailAppend) stage.tail.add(node)
               queueStage(node)
             }
           }
@@ -5336,7 +6150,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           // painted once at its new height — the wrapped line fully visible —
           // and only then snapped back to `begin` and grew again. That single
           // frame is the pop every newline used to produce.
-          easeCardHeight()
+          // The height comes from the observer's own record, so this costs no
+          // layout at all.
+          easeCardHeight(height)
           } finally { roDone() }
         })
         resize.observe(next)
@@ -5427,6 +6243,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       const unsubscribeSession = transcriptSignal.subscribe(() => {
         // The queue and the pin belong to the transcript that just went away.
         stage.queued.clear()
+        stage.tail.clear()
         stage.dirty.clear()
         stageClearAll()
         releaseComposerPin()
@@ -5492,6 +6309,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }, 1000)
       return () => {
         unsubscribeSession()
+        if (diagTimer !== 0) { clearInterval(diagTimer); diagTimer = 0 }
         if (draftSyncTimer !== 0) { clearTimeout(draftSyncTimer); draftSyncTimer = 0 }
         if (watch !== 0) clearInterval(watch)
         if (sessionRebind !== 0) { clearTimeout(sessionRebind); sessionRebind = 0 }
@@ -5518,6 +6336,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (sendCleanup !== null) sendCleanup()
         rowMotion.dispose()
         stage.queued.clear()
+        stage.tail.clear()
         stage.dirty.clear()
         releaseComposerPin()
         stageClearAll()
@@ -5539,20 +6358,25 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
      * ================================================================== */
 
     /**
-     * While a just-sent turn has nothing to show yet, one status row reports
-     * that output is being waited for. Removed as soon as streaming content
-     * exists.
+     * While the turn that was just sent has produced nothing yet, one status
+     * row reports that output is being waited for.
      *
-     * The row is inserted only once the *new* user bubble has been committed,
-     * and a beat after it so the bubble plays its own entrance first. Both
-     * parts used to be inverted: the claim ran in the capture phase of the send
-     * gesture — before the host committed the message — so the placeholder was
-     * appended next to the previous turn's bubble and had to be moved a moment
-     * later, on the heaviest frame of the turn. That move, plus a DOM insert in
-     * the send task, is the stall felt while the bubble is still arriving.
+     * The condition is deliberately narrow, because a status row that shows up
+     * in the wrong place is worse than none at all:
+     *   - it belongs to the turn this send claimed — its user bubble must still
+     *     be the newest one, so scrollback, a session switch, or an older turn
+     *     can never inherit it;
+     *   - the turn must actually be running, so a failed or finished send shows
+     *     nothing;
+     *   - and nothing of that turn may be on screen yet: no streamed text, no
+     *     context-injection row, no thinking card, no tool call, no error row.
      *
-     * The `[data-dsm-first-token]` marker keeps its historical name; it is a
-     * host-visible contract only inside this bundle.
+     * The row is inserted only after the bubble has landed and a beat has
+     * passed, so the order the reader sees is always bubble → status. It is
+     * removed on the first of any of those signals, or after 90s.
+     *
+     * The `[data-dsm-first-token]` marker keeps its historical name; it is only
+     * a contract inside this bundle.
      *
      * @returns disposer removing listeners, timers and the row.
      */
@@ -5562,20 +6386,56 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }
       /** How long the bubble gets to itself before the status row lands. */
       const AFTER_BUBBLE_MS = 160
+      /** A claim whose bubble never arrives (a send that failed) is dropped. */
+      const CLAIM_MS = 20000
+      /** A claim older than this is no longer "the turn just started". */
+      const SHOW_WINDOW_MS = 8000
+      /** Minimum gap between two condition checks driven by flow mutations. */
+      const HINT_CHECK_MS = 100
+      /** Longest the status row may live, whatever happens. */
+      const LIFETIME_MS = 90000
+      /**
+       * Rows that mean the turn has produced something, so the reader is no
+       * longer waiting for the first token: an injected context row, a process
+       * group (thinking / tools), a tool card, a retry, a command, the turn
+       * tail, or the error row of a stopped turn.
+       */
+      const TURN_CONTENT = [
+        '[data-chat-flow-kind="context"]',
+        '[data-chat-flow-kind="turn-error"]',
+        '[data-chat-flow-kind="turn-tail"]',
+        '[data-chat-flow-kind="model-retry"]',
+        '[data-chat-flow-kind="command"]',
+        '[data-step-process]',
+        '[data-chat-call-id]',
+        '[data-variant="think"]',
+      ].join(', ')
+      /** Blocks that carry streamed output (a mounted row alone is not output). */
+      const OUTPUT_BLOCKS = '[data-streaming] p, [data-streaming] li, [data-streaming] pre, [data-streaming] td, [data-streaming] th, [data-streaming] h1, [data-streaming] h2, [data-streaming] h3, [data-streaming] h4, [data-streaming] h5, [data-streaming] h6'
+      const STOP_LABEL = /stop|停止|暂停/i
+
       let waiting = false
+      /** The user row this claim belongs to; null until the host commits it. */
+      let bubble = null
+      /** The newest user row at claim time: anything newer is this send's. */
+      let anchor = null
+      let claimedAt = 0
       let row = null
       let poll = 0
       let timeout = 0
       let observer = null
-      /** Newest user row at the moment the send was claimed. */
-      let anchor = null
       /** Deferred insert, so the status row never shares a frame with the bubble. */
       let showTimer = 0
+      /** `blocked()` walks every live region; a quarter second is plenty. */
+      let blockedAt = 0
+      let blockedValue = false
+      let ensuredAt = 0
 
       document.querySelectorAll('[data-dsm-first-token]').forEach(node => node.remove())
 
       function finish() {
         waiting = false
+        bubble = null
         if (poll !== 0) { clearInterval(poll); poll = 0 }
         if (timeout !== 0) { clearTimeout(timeout); timeout = 0 }
         if (showTimer !== 0) { clearTimeout(showTimer); showTimer = 0 }
@@ -5589,124 +6449,196 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         return users.length === 0 ? null : users[users.length - 1]
       }
 
-      /**
-       * Real output, not merely the assistant row.
-       *
-       * The host mounts that row — and marks it `data-streaming` — in the same
-       * commit that lands the user bubble, before the first token exists. Keying
-       * off the attribute alone therefore retired the status row in exactly the
-       * commit it was owed to, so it never appeared at all once the row was
-       * inserted after the bubble instead of before it. Only a text block that
-       * actually carries text counts as output.
-       */
-      const OUTPUT_BLOCKS = '[data-streaming] p, [data-streaming] li, [data-streaming] pre, [data-streaming] td, [data-streaming] th, [data-streaming] h1, [data-streaming] h2, [data-streaming] h3, [data-streaming] h4, [data-streaming] h5, [data-streaming] h6'
-
-      function started() {
+      /** Real streamed output: a block that actually carries text. */
+      function hasOutput() {
         for (const block of document.querySelectorAll(OUTPUT_BLOCKS)) {
           if ((block.textContent ?? '').trim() !== '') return true
         }
         return false
       }
 
-      // A context-injection row is the first Chat node a turn can render
-      // before any token. Once it exists after the newest user message, the
-      // turn has visibly begun, so the placeholder must go — this is the
-      // primary signal the reader expects, not a fallback.
-      // The hint row itself is skipped, and only siblings AFTER the newest
-      // user/steering row are inspected so earlier turns' context rows (which
-      // legitimately sit after the previous user message) never suppress it.
-      function injected() {
-        const users = document.querySelectorAll('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]')
-        const lastUser = users[users.length - 1]
-        if (lastUser === undefined) return false
-        for (let node = lastUser.nextElementSibling; node !== null; node = node.nextElementSibling) {
+      /** Anything of this turn is on screen already. */
+      function turnHasContent() {
+        if (bubble === null) return false
+        for (let node = bubble.nextElementSibling; node !== null; node = node.nextElementSibling) {
           if (node.hasAttribute('data-dsm-first-token')) continue
-          if (node.matches('[data-chat-flow-kind="context"]')) return true
-          if (node.querySelector('[data-chat-flow-kind="context"]') !== null) return true
+          // The host mounts the assistant row — and marks it streaming — before
+          // the first token. From that moment the turn is producing, not
+          // waiting, so the status row must not claim it.
+          if (node.hasAttribute('data-streaming') || node.querySelector('[data-streaming]') !== null) return true
+          if (node.matches(TURN_CONTENT)) return true
+          if (node.querySelector(TURN_CONTENT) !== null) return true
+        }
+        return false
+      }
+
+      /**
+       * The turn is actually in flight.
+       *
+       * The composer's stop control is the one signal that exists before the
+       * assistant row is mounted — without it "waiting" would start only after
+       * the thing it is waiting for had already appeared.
+       *
+       * `[data-streaming]` is deliberately NOT a qualifier: it means output has
+       * begun. Waiting for the first token and already streaming cannot both be
+       * true, and a row that is streaming is retired by `turnHasContent`.
+       */
+      function running() {
+        if (document.querySelector('[data-chat-running]') !== null) return true
+        if (document.querySelector('[data-holding]') !== null) return true
+        for (const button of document.querySelectorAll('[data-composer-card] button[aria-label]')) {
+          if (STOP_LABEL.test(button.getAttribute('aria-label') ?? '')) return true
         }
         return false
       }
 
       // An analysis/safety/prompt-injection status means the turn is doing
-      // something else first; the first-token placeholder must not claim it.
+      // something else first; the status row must not claim it. Throttled: it
+      // walks every live region in the document.
       function blocked() {
-        const nodes = document.querySelectorAll('[role="status"], [aria-live]')
-        for (const node of nodes) {
+        const now = performance.now()
+        if (now - blockedAt < 250) return blockedValue
+        blockedAt = now
+        blockedValue = false
+        for (const node of document.querySelectorAll('[role="status"], [aria-live]')) {
           if (node.hasAttribute('data-dsm-first-token')) continue
           const text = (node.textContent ?? '').trim()
           if (text === '') continue
-          if (/分析|审查|审核|安全|注入|injection|analysis|moderat|policy|safety/i.test(text)) return true
+          if (/分析|审查|审核|安全|注入|injection|analysis|moderat|policy|safety/i.test(text)) { blockedValue = true; break }
         }
+        return blockedValue
+      }
+
+      /**
+       * Definitive: the claim is over.
+       *
+       * Only terminal facts belong here. "Not visible yet" is the other
+       * question — see `shouldShow` — and must not retire the claim, or a turn
+       * that takes a moment to start would never show the row.
+       */
+      function shouldAbandon() {
+        if (performance.now() - claimedAt > LIFETIME_MS) return true
+        if (bubble === null) return performance.now() - claimedAt > CLAIM_MS
+        if (!bubble.isConnected) return true
+        // Another send took over, so this row is stale.
+        if (newestUser() !== bubble) return true
+        if (hasOutput()) return true
+        if (turnHasContent()) return true
+        if (blocked()) return true
         return false
+      }
+
+      /** Everything `shouldAbandon` says, plus the row is worth showing now. */
+      function shouldShow() {
+        if (!waiting || row !== null) return false
+        // Only the first moments of a turn are "waiting for the first token". A
+        // turn whose request was slow to start must not grow a status row ten
+        // seconds in: by then it is a stall, not the beginning of an answer.
+        if (performance.now() - claimedAt > SHOW_WINDOW_MS) return false
+        return running()
       }
 
       function ensure() {
         PERF.frame('hint')
         if (!waiting) return
+        // Driven by the flow observer, so it runs for every mutation the turn
+        // produces. The poll below already guarantees a 200ms cadence; a batch
+        // of mutations must not add a document walk each.
+        const now = performance.now()
+        if (now - ensuredAt < HINT_CHECK_MS) return
+        ensuredAt = now
         const hintDone = PERF.mark('hint:ensure')
         try {
-        if (started() || injected() || blocked()) { finish(); return }
-        // Already in place: nothing left to schedule.
-        if (row !== null && row.isConnected) return
-        // The bubble comes first. Until a user row exists that was not there
-        // when the send was claimed, there is nothing for the status row to sit
-        // under: the previous turn's bubble is not ours, and appending next to
-        // it put the status row above the message it describes.
-        const lastUser = newestUser()
-        if (lastUser === null || lastUser === anchor) return
-        if (showTimer !== 0) return
-        // Give the bubble its own entrance before adding a row below it, so the
-        // two animations never land in the same frame.
-        showTimer = window.setTimeout(() => { showTimer = 0; place() }, AFTER_BUBBLE_MS)
+          if (shouldAbandon()) { finish(); return }
+          // The bubble: learn which user row this claim owns, once.
+          if (bubble === null) {
+            const newest = newestUser()
+            if (newest === null || newest === anchor) return
+            bubble = newest
+          }
+          if (!shouldShow() || !running()) return
+          if (showTimer !== 0) return
+          // Give the bubble its own entrance before adding a row below it, so
+          // the two never land in the same frame.
+          showTimer = window.setTimeout(() => { showTimer = 0; place() }, AFTER_BUBBLE_MS)
         } finally { hintDone() }
       }
 
-      /** Insert the status row directly under the new bubble. */
+      /** Insert the status row directly under the bubble, opened rather than dropped in. */
       function place() {
         if (!waiting) return
-        if (started() || injected() || blocked()) { finish(); return }
-        const lastUser = newestUser()
-        if (lastUser === null || lastUser === anchor) return
-        if (row === null) {
-          row = document.createElement('div')
-          row.setAttribute('data-dsm-first-token', '')
-          row.setAttribute('role', 'status')
-          row.textContent = '正在等待输出'
+        if (shouldAbandon()) { finish(); return }
+        if (bubble === null || !running() || row !== null) return
+        row = document.createElement('div')
+        row.setAttribute('data-dsm-first-token', '')
+        row.setAttribute('role', 'status')
+        row.textContent = '正在等待输出'
+        bubble.after(row)
+        openRow(row)
+      }
+
+      /**
+       * Open the status row instead of dropping it in at full height.
+       *
+       * It lands between the bubble and the answer, so every pixel of it pushes
+       * the transcript. At full height the host's follow jumped by the row plus
+       * its flow gap in one frame — a visible 40px step right after sending. The
+       * row is ours, so it is opened on the same curve as every other entrance.
+       * @param {Element} element - the status row, already inserted.
+       */
+      function openRow(element) {
+        const scale = motionScale()
+        if (motionOff() || !(scale > 0) || !hasAnimate()) return
+        const height = element.getBoundingClientRect().height
+        if (!(height > 1)) return
+        const gap = Number.parseFloat(getComputedStyle(element).marginTop) || 0
+        element.style.overflow = 'hidden'
+        const animation = safeAnimate(element, [
+          { height: '0px', marginTop: '0px' },
+          { height: `${Math.round(height)}px`, marginTop: `${Math.round(gap)}px` },
+        ], { duration: 180 * scale, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' })
+        if (animation === null) { element.style.removeProperty('overflow'); return }
+        // Hand the row back to the stylesheet at exactly the size it already
+        // shows, so removing the inline styles cannot move it.
+        const release = () => {
+          element.style.removeProperty('height')
+          element.style.removeProperty('margin-top')
+          element.style.removeProperty('overflow')
         }
-        // One write, in the right place, with the bubble already laid out: no
-        // move after the fact.
-        if (row.parentElement !== lastUser.parentElement || row.previousElementSibling !== lastUser) {
-          lastUser.after(row)
-        }
+        animation.onfinish = release
+        animation.oncancel = release
       }
 
       function begin() {
-        if (waiting) return
-        // A row left behind by a previous request would sit between the last
-        // answer and the new user message and collapse the turn gap.
+        // A new send always re-arms: its own bubble, its own window.
+        sendSignal.note()
+        if (showTimer !== 0) { clearTimeout(showTimer); showTimer = 0 }
+        if (row !== null) { row.remove(); row = null }
         document.querySelectorAll('[data-dsm-first-token]').forEach(node => node.remove())
-        row = null
-        // `blocked()` is deliberately not asked here: it walks every live region
-        // in the document and the send task must stay cheap. `ensure()` asks it
-        // before anything is shown, which is the only place it matters.
-        // Remember what the flow looked like before the message is committed:
-        // anything newer than this is the bubble this hint belongs to.
+        bubble = null
+        // A send while a turn is already running is a steering message or a
+        // queued follow-up: the turn did not "just start", and the row would sit
+        // under a bubble whose answer is already being written above it.
+        if (running()) { waiting = false; return }
         anchor = newestUser()
+        claimedAt = performance.now()
         waiting = true
         // Out of the send task: this is the frame that commits the message and
         // starts the bubble, and the status row cannot be needed before that
         // commit anyway. Nothing here is allowed to compete with it.
         window.setTimeout(ensure, 0)
-        poll = window.setInterval(ensure, 200)
-        timeout = window.setTimeout(finish, 90000)
-        const flow = document.querySelector('[data-slot="conversation.chat.flow"]')
-        if (flow !== null) {
-          observer = new MutationObserver(() => {
-            PERF.count('hint:mutate')
-            if (started()) finish()
-            else ensure()
-          })
-          observer.observe(flow, { childList: true, subtree: true })
+        if (poll === 0) poll = window.setInterval(ensure, 200)
+        if (timeout !== 0) clearTimeout(timeout)
+        timeout = window.setTimeout(finish, LIFETIME_MS)
+        if (observer === null) {
+          const flow = document.querySelector('[data-slot="conversation.chat.flow"]')
+          if (flow !== null) {
+            observer = new MutationObserver(() => {
+              PERF.count('hint:mutate')
+              ensure()
+            })
+            observer.observe(flow, { childList: true, subtree: true })
+          }
         }
       }
 
@@ -5716,7 +6648,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const button = target.closest('[data-composer-card] button[aria-label]')
         if (button === null) return
         const label = button.getAttribute('aria-label') ?? ''
-        if (/stop|停止|暂停/i.test(label)) return
+        if (STOP_LABEL.test(label)) return
         if (/send|发送|queue|steer|排队|引导|submit|提交/i.test(label)) begin()
       }
 
@@ -5787,6 +6719,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       ) {
         return () => {}
       }
+      // The whole controller exists to chase per-paragraph heights, and that
+      // feature is off (see PARAGRAPH_REVEAL). Everything left in here would be
+      // pure overhead on the hot path: a MutationObserver on the streaming root
+      // firing on every token, and a 600ms probe that re-queries the scroller
+      // and reads its geometry twice — two forced layouts per second, forever,
+      // for a manager with nothing to manage.
+      if (!PARAGRAPH_REVEAL) return () => {}
+
       const reduce = reducedMotionQuery()
       const BLOCKS = 'p, li, h1, h2, h3, h4, h5, h6'
       /** Time constant of the catch-up curve; shorter = snappier. */
@@ -6282,7 +7222,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.1 active (18 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.2 active (19 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only
@@ -6331,6 +7271,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // the plugin.
         guarded('flow motion: session switch', installSessionMotion)
         guarded('flow motion: perf', () => () => PERF.shutdown())
+        // Field diagnostics: last send timeline + last uncaught error, mirrored
+        // into localStorage. Temporary aid, removed once the send path settles.
+        guarded('flow motion: diagnostics', installDiagnostics)
         // Effect-owned (cancellable retry + kept disposer) — never bare.
         ctx.effect(() => {
           let frame = 0
