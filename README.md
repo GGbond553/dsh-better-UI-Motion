@@ -316,28 +316,17 @@
 
 ## 安装
 
-### 方式一：插件市场（推荐）
+### 方式一：桌面端「添加插件」（推荐，不用命令行）
 
-在 DeepSeek Harness 的 **插件市场**（dshmarket）里搜索
-`dsh-better-UI&Motion` 或 `dsh-better-ui-motion`，点安装，然后完全退出 DSH
-再启动。
-
-> 市场收录由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
-> 目录驱动；若暂时搜不到（收录审核中），请用方式二或方式三。
-
-### 方式二：从 GitHub 安装
-
-在 DSH 里打开 **插件 → 添加插件**，粘贴仓库地址：
+打开 **插件 → 添加插件**，把这一行粘进「包名或地址」：
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
 ```
 
-或者用命令行安装预编译包（推荐，免去拉取整仓）：
-
-```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
-```
+它只下载 140 KB 的预编译包，不克隆仓库。粘仓库地址
+`https://github.com/GGbond553/dsh-better-UI-Motion` 也能装，但那会拉整仓
+（图标和文档都在里面，明显更慢）。
 
 安装后**完全退出 DSH 再启动**（不是刷新页面）。首次启动会在控制台看到：
 
@@ -346,7 +335,38 @@ dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Moti
 [dsh-better-ui-motion] v1.2.3 active (19 controllers)
 ```
 
-### 方式三：本地目录
+### 方式二：插件市场
+
+在 DeepSeek Harness 的 **插件市场**（dshmarket）里搜索
+`dsh-better-UI&Motion` 或 `dsh-better-ui-motion`，点安装，然后完全退出 DSH
+再启动。
+
+> 市场目录由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
+> 驱动，收录还在审核队列里；现在搜不到是正常的，先用方式一。
+
+### 方式三：命令行（仅 cmd / PowerShell）
+
+```powershell
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
+```
+
+Git Bash、MSYS 这类终端不按 `PATHEXT` 找无扩展名的 `dsh`，命令名要带扩展名：
+
+```bash
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
+```
+
+四个会让它「看起来是坏的」的地方：
+
+- `dsh` 是桌面端安装包写进用户 PATH 的，**安装之前就开着的终端**里没有它，开个新窗口再试。
+- `--profile desktop` 只认桌面端自带的那份 CLI。如果你的 PATH 里排前面的是独立 npm 版
+  `@deepseek-ai/dsh`，会得到 `error: profile "desktop" is managed exclusively by the
+  Electron application` —— 那是设计如此，改用方式一。
+- GitHub 直连不稳时 pnpm 会 `ECONNRESET` 重试，140 KB 也可能要几分钟（本机实测 2 分
+  05 秒）。别中途 Ctrl+C；断了重跑同一条命令即可。
+- 仓库已经用 `link:` 装过（本机开发），这条命令会把 `link:` 换成发布包。
+
+### 方式四：本地目录
 
 ```bash
 git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
@@ -357,7 +377,7 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
 
 ### 更新
 
-插件市场里点更新，或重新执行一次添加命令。更新后同样需要完全退出再启动。
+插件市场里点更新，或用方式一 / 方式三重装一次新版本。更新后同样需要完全退出再启动。
 
 ---
 

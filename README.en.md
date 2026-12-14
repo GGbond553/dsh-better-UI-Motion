@@ -320,27 +320,17 @@ Animation is easy; not jittering, not stuttering and not fighting the user is th
 
 ## Install
 
-### 1. Plugin market (recommended)
+### 1. Add plugin in the desktop app (recommended, no shell)
 
-Search for `dsh-better-UI&Motion` or `dsh-better-ui-motion` in the DeepSeek Harness plugin market
-(dshmarket), install, then fully quit DSH and start it again.
-
-> The market is driven by the [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
-> catalog and the listing is under review. Until it lands, use option 2 or 3.
-
-### 2. From GitHub
-
-In DSH, open **Plugins → Add plugin** and paste:
+Open **Plugins → Add plugin** and paste this line into "Package name or address":
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
 ```
 
-Or install the prebuilt package from a shell (avoids downloading the whole repository):
-
-```bash
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
-```
+That downloads the 140 KB prebuilt package instead of cloning the repository. Pasting the repository
+address `https://github.com/GGbond553/dsh-better-UI-Motion` works too, but it pulls the whole
+repository, icons and docs included, and is noticeably slower.
 
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
@@ -349,7 +339,40 @@ Fully quit and restart DSH (a page refresh is not enough). On the first start th
 [dsh-better-ui-motion] v1.2.3 active (19 controllers)
 ```
 
-### 3. Local directory
+### 2. Plugin market
+
+Search for `dsh-better-UI&Motion` or `dsh-better-ui-motion` in the DeepSeek Harness plugin market
+(dshmarket), install, then fully quit DSH and start it again.
+
+> The market catalog is driven by
+> [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) and the listing is
+> still in its review queue. Not finding it there is expected for now; use option 1.
+
+### 3. Command line (cmd / PowerShell only)
+
+```powershell
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
+```
+
+Git Bash and other MSYS shells do not resolve an extensionless `dsh` through `PATHEXT`, so they need
+the extension:
+
+```bash
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
+```
+
+The four ways this looks broken when it is not:
+
+- `dsh` reaches the user PATH from the desktop installer, so a terminal opened before that install
+  does not have it. Open a new one.
+- `--profile desktop` is accepted only by the CLI that ships with the desktop app. If a standalone
+  npm `@deepseek-ai/dsh` comes first on your PATH you get `error: profile "desktop" is managed
+  exclusively by the Electron application`; that is by design, so use option 1 instead.
+- On an unstable GitHub connection pnpm retries after `ECONNRESET`, and even 140 KB can take minutes
+  (2m05s measured here). Do not Ctrl+C; if it does fail, re-run the same command.
+- A checkout installed with `link:` (local development) is replaced by the released package.
+
+### 4. Local directory
 
 ```bash
 git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
@@ -360,7 +383,8 @@ Then use **Plugins → Add plugin** and pick the directory, or pass the absolute
 
 ### Update
 
-Update from the market or re-run the add command. A full restart is required, as with install.
+Update from the market, or reinstall a newer version with option 1 or 3. A full restart is required,
+as with install.
 
 ---
 

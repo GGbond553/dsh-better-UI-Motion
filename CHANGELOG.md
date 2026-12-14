@@ -3,6 +3,23 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布] — 安装说明修正
+
+只改文档，运行时代码不动。
+
+### 修复：README 的安装方式是错的
+
+旧版把「命令行安装」写成唯一的预编译包途径，而这条命令在两处会直接失败：
+
+- **Git Bash / MSYS 终端**不按 `PATHEXT` 解析无扩展名的命令，`dsh` 报
+  `command not found`，必须写 `dsh.cmd`。
+- 用独立 npm 版 `@deepseek-ai/dsh` 时，`--profile desktop` 会被拒绝：
+  `error: profile "desktop" is managed exclusively by the Electron application`。
+
+现在把「插件 → 添加插件」里粘贴压缩包地址放回第一位（140 KB，不克隆仓库），
+命令行降为 cmd/PowerShell 的备选，并写清那两种失败情形、GitHub 直连慢时的
+`ECONNRESET` 重试（本机实测 2 分 05 秒）以及 `link:` 安装会被替换。
+
 ## [1.2.3] — 2026-12-13
 
 只有文档、图标与仓库元数据，运行时代码与 1.2.2 完全一致（`client.js` 只改了两行
