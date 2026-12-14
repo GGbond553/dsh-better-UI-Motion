@@ -1,10 +1,13 @@
 {
   "name": "dsh-better-ui-motion",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "type": "module",
   "description": "Motion-first UI layer for DeepSeek Harness: eased conversation rows, disclosure heights, send timeline, menus and controls, plus a liquid-glass composer.",
   "license": "MIT",
   "author": "GGbond553",
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
+  },
   "homepage": "https://github.com/GGbond553/dsh-better-UI-Motion#readme",
   "repository": {
     "type": "git",

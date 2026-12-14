@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/GGbond553/dsh-better-UI-Motion/releases/latest"><img src="https://img.shields.io/github/v/release/GGbond553/dsh-better-UI-Motion?label=release&color=4D6BFE" alt="release"></a>
-  <img src="https://img.shields.io/badge/DSH-0.3.0-4D6BFE" alt="DSH">
+  <img src="https://img.shields.io/badge/DSH-0.3.0--rc.1%20%7C%20rc.2-4D6BFE" alt="DSH 0.3.0-rc.1 | rc.2">
   <img src="https://img.shields.io/github/license/GGbond553/dsh-better-UI-Motion?color=4D6BFE" alt="license">
   <a href="https://github.com/GGbond553/dsh-better-UI-Motion/stargazers"><img src="https://img.shields.io/github/stars/GGbond553/dsh-better-UI-Motion?color=4D6BFE" alt="stars"></a>
 </p>
@@ -325,7 +325,7 @@ Animation is easy; not jittering, not stuttering and not fighting the user is th
 Open **Plugins → Add plugin** and paste this line into "Package name or address":
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-better-ui-motion-1.2.4.tgz
 ```
 
 That downloads the 140 KB prebuilt package instead of cloning the repository. Pasting the repository
@@ -335,8 +335,8 @@ repository, icons and docs included, and is noticeably slower.
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.2.3 module evaluated
-[dsh-better-ui-motion] v1.2.3 active (19 controllers)
+[dsh-better-ui-motion] v1.2.4 module evaluated
+[dsh-better-ui-motion] v1.2.4 active (19 controllers)
 ```
 
 ### 2. Plugin market
@@ -351,14 +351,14 @@ Search for `dsh-better-UI&Motion` or `dsh-better-ui-motion` in the DeepSeek Harn
 ### 3. Command line (cmd / PowerShell only)
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-better-ui-motion-1.2.4.tgz
 ```
 
 Git Bash and other MSYS shells do not resolve an extensionless `dsh` through `PATHEXT`, so they need
 the extension:
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-better-ui-motion-1.2.4.tgz
 ```
 
 The four ways this looks broken when it is not:
@@ -464,8 +464,12 @@ Changes apply immediately and persist. "Restore defaults" resets everything.
   (`data-*`, `role`, `aria-*`), never hashed class names.
 - If a future host renames a structure, that surface degrades to "no animation" without errors or
   layout damage.
-- Audited against DeepSeek Harness **0.3.0**: module registration, the `ctx.slots` / `ctx.locale`
-  surfaces and every `data-*` contract this plugin uses are unchanged. 0.3.0 turned
+- **Declared support: `0.3.0-rc.1` and `0.3.0-rc.2`.** `package.json` sets `engines.dsh` to
+  `^0.3.0-rc.1`. Under SemVer prerelease matching that accepts `0.3.0-rc.1`, `0.3.0-rc.2`, the
+  `0.3.0` release and later `0.3.x` patches, and never `0.4`. The host validates against this range
+  and refuses anything outside it with `incompatible-version`.
+- Audited on both rc builds: module registration, the `ctx.slots` / `ctx.locale` surfaces and every
+  `data-*` contract this plugin uses are unchanged. 0.3.0 turned
   `[data-chat-running]` from a screen-reader-only status into the painted "deep diving" status row
   (~44px tall). The plugin shows **neither the row nor its space**: it is collapsed to zero height in
   place (`height`/`min-height`/`max-height: 0` plus `overflow: hidden`, because a flex item's
@@ -534,8 +538,9 @@ are rounded to whole pixels and skipped when the rounding did not change, and lo
 never re-laid-out per frame (row measurement is throttled to 80ms, the floor comparison to 250ms).
 
 **Which versions are supported?**
-It targets the DOM contract of DSH **0.3.0-rc.1**. A renamed anchor degrades to "no animation" —
-never an exception and never a half-written state.
+DSH **0.3.0-rc.1 and 0.3.0-rc.2**, declared as `engines.dsh: "^0.3.0-rc.1"` (which also covers
+0.3.0 final and later 0.3.x patches). Both rc contracts were audited. A renamed anchor degrades to
+"no animation" — never an exception and never a half-written state.
 
 **Can I turn parts of it off?**
 Yes: a master switch, a speed scale (0.5–1.5×), seven per-surface switches (conversation, disclosure,
@@ -550,7 +555,7 @@ mid-animation clears the inline heights, masks and rims it owned, and the app re
 Check in order: ① the OS "reduce motion" setting (the plugin degrades to the static look);
 ② the master or per-surface switch; ③ a host upgrade that moved an anchor (the UI works, nothing
 moves — please open an issue with your DSH version); ④ another bundle replaced the plugin
-(the console should say `[dsh-better-ui-motion] v1.2.3 active (19 controllers)`; no line means it
+(the console should say `[dsh-better-ui-motion] v1.2.4 active (19 controllers)`; no line means it
 is not loaded).
 
 **The glass looks blurry on Windows?**
@@ -618,7 +623,7 @@ files); `index.js` is an empty Host half. The stylesheet lives in `§0`; control
 
 After a change, the safest check is a real DSH with a **full quit and restart**. When the plugin is
 installed with `link:` a window reload also re-reads `client.js` from disk (the
-`v1.2.3 module evaluated` line appears again in the console); a copy installed from GitHub or the
+`v1.2.4 module evaluated` line appears again in the console); a copy installed from GitHub or the
 market has to be reinstalled to change version.
 
 ---

@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/GGbond553/dsh-better-UI-Motion/releases/latest"><img src="https://img.shields.io/github/v/release/GGbond553/dsh-better-UI-Motion?label=release&color=4D6BFE" alt="release"></a>
-  <img src="https://img.shields.io/badge/DSH-0.3.0-4D6BFE" alt="DSH">
+  <img src="https://img.shields.io/badge/DSH-0.3.0--rc.1%20%7C%20rc.2-4D6BFE" alt="DSH 0.3.0-rc.1 | rc.2">
   <img src="https://img.shields.io/github/license/GGbond553/dsh-better-UI-Motion?color=4D6BFE" alt="license">
   <a href="https://github.com/GGbond553/dsh-better-UI-Motion/stargazers"><img src="https://img.shields.io/github/stars/GGbond553/dsh-better-UI-Motion?color=4D6BFE" alt="stars"></a>
 </p>
@@ -321,7 +321,7 @@
 打开 **插件 → 添加插件**，把这一行粘进「包名或地址」：
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-better-ui-motion-1.2.4.tgz
 ```
 
 它只下载 140 KB 的预编译包，不克隆仓库。粘仓库地址
@@ -331,8 +331,8 @@ https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-b
 安装后**完全退出 DSH 再启动**（不是刷新页面）。首次启动会在控制台看到：
 
 ```
-[dsh-better-ui-motion] v1.2.3 module evaluated
-[dsh-better-ui-motion] v1.2.3 active (19 controllers)
+[dsh-better-ui-motion] v1.2.4 module evaluated
+[dsh-better-ui-motion] v1.2.4 active (19 controllers)
 ```
 
 ### 方式二：插件市场
@@ -347,13 +347,13 @@ https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-b
 ### 方式三：命令行（仅 cmd / PowerShell）
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-better-ui-motion-1.2.4.tgz
 ```
 
 Git Bash、MSYS 这类终端不按 `PATHEXT` 找无扩展名的 `dsh`，命令名要带扩展名：
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.3/dsh-better-ui-motion-1.2.3.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-better-ui-motion-1.2.4.tgz
 ```
 
 四个会让它「看起来是坏的」的地方：
@@ -454,8 +454,12 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
   `aria-*` 契约定位元素，不依赖哈希类名。
 - 宿主升级后如果某个结构改名，对应动效会**自动降级为无动画**，不会报错，
   也不会破坏布局。
-- 已对 DeepSeek Harness **0.3.0** 校对：模块注册、`ctx.slots` / `ctx.locale`
-  接口、以及本插件用到的全部 `data-*` 契约都没有变。0.3.0 把
+- **声明支持 `0.3.0-rc.1` 与 `0.3.0-rc.2`**：`package.json` 的 `engines.dsh` 是
+  `^0.3.0-rc.1`。按 SemVer 的预发布匹配规则，它接受 `0.3.0-rc.1`、`0.3.0-rc.2`、
+  `0.3.0` 正式版以及之后的 `0.3.x` 补丁，不跨到 `0.4`。宿主按这个范围校验，
+  范围外以 `incompatible-version` 拒绝加载。
+- 两个 rc 都校对过：模块注册、`ctx.slots` / `ctx.locale` 接口、以及本插件用到的
+  全部 `data-*` 契约都没有变。0.3.0 把
   `[data-chat-running]` 从「只读给读屏的状态行」改成了真正绘制的
   「深度求索中 / 已用时」状态行（约 44px 高）。插件**不显示它，也不给它留
   空间**：原地压成 0 高度（`height/min-height/max-height: 0` +
@@ -519,8 +523,9 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
 80ms 节流、滚动比较 250ms 采样）。
 
 **支持哪些版本？**
-针对 DSH **0.3.0-rc.1** 的 DOM 契约开发。宿主改名一个锚点不会让界面坏掉：所有
-控制器都是「找不到就退化成不动」，不会抛错、不会留半截状态。
+DSH **0.3.0-rc.1 与 0.3.0-rc.2**，声明为 `engines.dsh: "^0.3.0-rc.1"`（同时覆盖
+0.3.0 正式版与后续 0.3.x 补丁）。两个 rc 的 DOM 契约都校对过。宿主改名一个锚点
+不会让界面坏掉：所有控制器都是「找不到就退化成不动」，不会抛错、不会留半截状态。
 
 **能只开一部分吗？**
 能。设置里有总开关、强度（0.5–1.5×）、七个分区开关（对话区 / 折叠 / 菜单浮层 /
@@ -534,7 +539,7 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
 按顺序排查：① Windows/macOS 开了「减少动态效果」（插件会整体降级为静态外观）；
 ② 设置里「动效总开关」或某个分区开关被关；③ 宿主刚升级、锚点变了（此时界面
 正常但不动，欢迎提 issue 并附 DSH 版本）；④ 插件被别的 bundle 顶掉（控制台里应当
-能看到 `[dsh-better-ui-motion] v1.2.3 active (19 controllers)`，没有这一行就是没装上）。
+能看到 `[dsh-better-ui-motion] v1.2.4 active (19 controllers)`，没有这一行就是没装上）。
 
 **输入框的玻璃在 Windows 上有点糊？**
 `backdrop-filter` 依赖 GPU 合成。远程桌面、虚拟显卡或关闭硬件加速时会退化成
@@ -596,7 +601,7 @@ node scripts/resource-count.cjs # 观察器/监听器计数
 Host 半边。样式表在 `client.js` 的 `§0`，控制器按 `§1–§9` 分节。
 
 修改后最稳妥是在真实 DSH 里**完全退出再启动**验证；以 `link:` 方式安装时，窗口
-重载也会从磁盘重新加载 `client.js`（控制台里那行 `v1.2.3 module evaluated` 会再打
+重载也会从磁盘重新加载 `client.js`（控制台里那行 `v1.2.4 module evaluated` 会再打
 一次）。从 GitHub / 市场安装的副本需要重新安装才会换版本。
 
 ---
