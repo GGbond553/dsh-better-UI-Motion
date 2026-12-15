@@ -384,6 +384,17 @@ async function main () {
   scroller.scrollTop = FLOOR
   assert.strictEqual(scroller.scrollTop, FLOOR, 'the viewport is free again')
 
+  /* --- 2b. motion off: smooth falls back to the host's jump ------------- */
+
+  scroller.scrollTop = 400
+  documentElement.dataset.dsmSendScroll = 'smooth'
+  documentElement.dataset.dsmMotion = 'off'
+  await send()
+  assert.strictEqual(hasShim(), false, 'with motion off the smooth mode claims nothing')
+  scroller.scrollTop = FLOOR
+  assert.strictEqual(scroller.scrollTop, FLOOR, 'the host jump is untouched while motion is off')
+  documentElement.dataset.dsmMotion = 'on'
+
   /* --- 3. a send from the tail is not claimed -------------------------- */
 
   documentElement.dataset.dsmSendScroll = 'smooth'

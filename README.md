@@ -7,7 +7,7 @@
 <h3 align="center">DeepSeek Harness 的动效 + 玻璃材质层</h3>
 
 <p align="center">
-  新行从 0 高度长出 · 输出时视口持续跟随 · 发送只有一条时间线 · 零依赖 · 单文件 · 可逐项关闭
+  消息、回复、发送、折叠、菜单和控件都有顺滑动画 · 输入框是半透明玻璃卡片 · 零依赖 · 单文件 · 可逐项关闭
 </p>
 
 <p align="center">
@@ -97,7 +97,7 @@
 ## 动效详解（核心）
 
 下面按界面顺序列出**当前版本真实实现**的每一项动效，包含触发条件、时长与曲线。
-所有时长都乘以 `--dsm-scale`（设置里的「动效强度」，0.5–1.5），设为 0 即整层关闭。
+所有时长都乘以 `--dsm-scale`（设置里的「动效强度」，0.25–2），设为 0 即整层关闭。
 
 ### 1. 对话行的「生长曲线」——本项目的签名动效
 
@@ -321,7 +321,7 @@
 打开 **插件 → 添加插件**，把这一行粘进「包名或地址」：
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-better-ui-motion-1.2.4.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.5/dsh-better-ui-motion-1.2.5.tgz
 ```
 
 它只下载 140 KB 的预编译包，不克隆仓库。粘仓库地址
@@ -331,8 +331,8 @@ https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-b
 安装后**完全退出 DSH 再启动**（不是刷新页面）。首次启动会在控制台看到：
 
 ```
-[dsh-better-ui-motion] v1.2.4 module evaluated
-[dsh-better-ui-motion] v1.2.4 active (19 controllers)
+[dsh-better-ui-motion] v1.2.5 module evaluated
+[dsh-better-ui-motion] v1.2.5 active (19 controllers)
 ```
 
 ### 方式二：插件市场
@@ -347,13 +347,13 @@ https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-b
 ### 方式三：命令行（仅 cmd / PowerShell）
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-better-ui-motion-1.2.4.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.5/dsh-better-ui-motion-1.2.5.tgz
 ```
 
 Git Bash、MSYS 这类终端不按 `PATHEXT` 找无扩展名的 `dsh`，命令名要带扩展名：
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-better-ui-motion-1.2.4.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.5/dsh-better-ui-motion-1.2.5.tgz
 ```
 
 四个会让它「看起来是坏的」的地方：
@@ -385,25 +385,38 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
 
 打开 **设置 → 插件 → 动效&UI**（或直接在设置页找这个分组；侧边栏和页标题都只
 写 `动效&UI`，包名不进界面）。开关都是苹果式滑块，点一下就切换；「高级控制」是
-展开项，点标题行整行展开，箭头随之旋转。
+展开项，点标题行整行展开，箭头随之旋转，里面按「动效分区 / 玻璃外观 / 实验功能」分组。
+
+最上面三项是常用设置：动效总开关、动效强度、发送时视口。其余按区域收在高级控制里：
 
 | 设置项 | 默认 | 范围 | 作用 |
 |---|---|---|---|
 | 动效总开关 | 开 | 开 / 关 | 关闭后所有动画停止，只保留静态外观 |
-| 动效强度 | 1× | 0.5–1.5 | 整体缩放所有时长 |
+| 动效强度 | 1× | 0.25–2（步进 0.05） | 整体缩放所有时长 |
 | 发送时视口 | 平滑滑到底部 | 平滑 / 保持 / 直接 | 停在对话流上方发送时，视口怎么处理（见下） |
 | 对话区动效 | 开 | 开 / 关 | 行入场、发送时间线、会话切换 |
+| 输出时平滑跟随 | 开 | 开 / 关 | 模型输出时让新内容平滑滑入视野；关闭后恢复 DSH 自带的即时跟随（依赖「对话区动效」） |
 | 折叠高度动画 | 开 | 开 / 关 | 过程分组、工具卡、思考卡、整轮折叠 |
 | 菜单与浮层动画 | 开 | 开 / 关 | 菜单、对话框、提示的进出场 |
 | 模型切换器动画 | 开 | 开 / 关 | 标签切换与下拉错峰 |
-| 输入框玻璃外观 | 开 | 开 / 关 | 关闭后恢复不透明输入框 |
-| 玻璃模糊 | 8px | 4–24 | 数值越低，下面内容越清楚 |
-| 玻璃透明度 | 40% | 20–80 | 数值越低越透 |
+| 输入框玻璃外观 | 开 | 开 / 关 | 关闭后恢复不透明的输入框、气泡与页头 |
+| 玻璃模糊 | 8px | 4–24（步进 1） | 数值越低，下面内容越清楚 |
+| 玻璃透明度 | 40% | 20–80（步进 2） | 数值越低越透 |
+| 玻璃饱和度 | 130% | 100–200（步进 5） | 数值越高，玻璃后面的颜色越鲜艳 |
 | 光边流动 | 聚焦时 | 聚焦时 / 常亮 / 关闭 | 默认只在输入框获得焦点时扫一次 |
 | 对话行懒渲染（实验） | 关 | 开 / 关 | 滚出视口的行只保留占位尺寸 |
 | 界面语言 | 跟随 DSH | 中文 / English | 设置页文案随「设置 → 通用 → 语言」即时切换 |
 
-设置即时生效并自动保存；「恢复默认」一键还原。
+设置即时生效并自动保存（拖动停手 150ms 后写入；这时关掉设置页或窗口也会立即补写，
+不会丢掉最后一次改动）。页脚实时显示「已改动 N 项」，「恢复默认」一键还原，全部为
+默认值时按钮置灰。另一个 DSH 窗口改了设置，这边会通过 `storage` 事件同步；越界或
+手改坏了的存储值会按控件步进取整并夹回范围，读不出来的字段回到默认值。
+
+依赖关系直接画在控件上：动效总开关关闭时，强度、各区动效、平滑跟随和光边流动变淡并
+不可操作；「对话区动效」关闭时，平滑跟随同样置灰；输入框玻璃关闭时，模糊、透明度、
+饱和度和光边流动置灰。置灰不会清掉已经记住的选择，父开关重新打开就恢复可调。发送时
+视口的「保持当前位置」不是动画，任何情况下都可用；动效关闭或系统开启「减少动态效果」
+时，「平滑滑到底部」按「直接到底部」执行。
 
 「发送时视口」三选一：
 
@@ -421,7 +434,11 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
 
 - **整体放慢/加快**：设置里的「动效强度」，或直接改 `:root { --dsm-scale }`。
 - **一键全关**：`--dsm-scale: 0`，或使用设置里的「动效总开关」。
+- **只要原生滚动**：关闭「输出时平滑跟随」，输出期间恢复 DSH 自带的即时跟随，
+  其余动效保留。
 - **只关材质**：设置里关闭「输入框玻璃外观」，动效保留。
+- **调玻璃质感**：玻璃模糊（4–24px）、透明度（20–80%）、饱和度（100–200%）与
+  光边流动（聚焦时 / 常亮 / 关闭）都在高级控制里。
 - **系统级**：开启 Windows/macOS 的「减少动态效果」，插件只保留静态外观，
   不影响可用性。
 - 关闭插件（或在设置里停用 bundle）会移除样式表、所有标记与监听器，界面回到
@@ -528,8 +545,9 @@ DSH **0.3.0-rc.1 与 0.3.0-rc.2**，声明为 `engines.dsh: "^0.3.0-rc.1"`（同
 不会让界面坏掉：所有控制器都是「找不到就退化成不动」，不会抛错、不会留半截状态。
 
 **能只开一部分吗？**
-能。设置里有总开关、强度（0.5–1.5×）、七个分区开关（对话区 / 折叠 / 菜单浮层 /
-模型切换器 / 玻璃 / 对话行懒渲染），以及「发送时视口」三选一。全部即时生效并记住。
+能。设置里有总开关、强度（0.25–2×）、八个开关（总开关 + 七个分区：对话区 / 输出
+平滑跟随 / 折叠高度 / 菜单与浮层 / 模型切换器 / 输入框玻璃 / 对话行懒渲染）、玻璃的
+模糊 / 透明度 / 饱和度 / 光边模式，以及「发送时视口」三选一。全部即时生效并记住。
 
 **关掉或卸载会留下痕迹吗？**
 不会。关闭插件会移除样式表、所有 `data-dsm-*` 标记、全部监听器与观察器；动画中途
@@ -539,7 +557,7 @@ DSH **0.3.0-rc.1 与 0.3.0-rc.2**，声明为 `engines.dsh: "^0.3.0-rc.1"`（同
 按顺序排查：① Windows/macOS 开了「减少动态效果」（插件会整体降级为静态外观）；
 ② 设置里「动效总开关」或某个分区开关被关；③ 宿主刚升级、锚点变了（此时界面
 正常但不动，欢迎提 issue 并附 DSH 版本）；④ 插件被别的 bundle 顶掉（控制台里应当
-能看到 `[dsh-better-ui-motion] v1.2.4 active (19 controllers)`，没有这一行就是没装上）。
+能看到 `[dsh-better-ui-motion] v1.2.5 active (19 controllers)`，没有这一行就是没装上）。
 
 **输入框的玻璃在 Windows 上有点糊？**
 `backdrop-filter` 依赖 GPU 合成。远程桌面、虚拟显卡或关闭硬件加速时会退化成
@@ -564,7 +582,7 @@ DSH **0.3.0-rc.1 与 0.3.0-rc.2**，声明为 `engines.dsh: "^0.3.0-rc.1"`（同
 |---|---|
 | `scripts/smoke-apply.cjs` | 19 个控制器全部安装并全部可释放，不碰缺失 API |
 | `scripts/session-switch.cjs` | 会话切换的入场在**提交的那次回调里**开始，且不重播 |
-| `scripts/settings-render.cjs` | 设置页没有勾选框、7 个开关、展开面板 `0fr/1fr`、越界值被夹取 |
+| `scripts/settings-render.cjs` | 设置页没有勾选框、8 个开关、4 个滑杆、分组标题与 `0fr/1fr` 展开面板；越界 / 非步进值被夹取取整；依赖项置灰；恢复默认；卸载补写；`storage` 跨窗口同步 |
 | `scripts/row-stage.cjs` | 空行保持 0px；内容落下后逐帧 `0,1,2,4,…,38` 单调长到内容高度 |
 | `scripts/send-view.cjs` | 瞬移被拒→按 420ms 缓动落地；「保持位置」不动；发送结束一定落在底部 |
 
@@ -591,7 +609,7 @@ DSH **0.3.0-rc.1 与 0.3.0-rc.2**，声明为 `engines.dsh: "^0.3.0-rc.1"`（同
 node --check client.js          # 语法
 node scripts/smoke-apply.cjs    # DOM 垫片冒烟，期望 SMOKE_OK effects: 19 disposers: 19
 node scripts/session-switch.cjs # 会话切换入场时序，期望 SESSION_SWITCH_OK plays: 4
-node scripts/settings-render.cjs# 设置页结构，期望 SETTINGS_OK switches: 7
+node scripts/settings-render.cjs # 设置页结构，期望 SETTINGS_OK switches: 8
 node scripts/row-stage.cjs      # 行入场逐帧，期望 ROW_STAGE_OK first: 0 sliver: 0
 node scripts/send-view.cjs      # 发送时视口，期望 SEND_VIEW_OK ...
 node scripts/resource-count.cjs # 观察器/监听器计数
@@ -601,7 +619,7 @@ node scripts/resource-count.cjs # 观察器/监听器计数
 Host 半边。样式表在 `client.js` 的 `§0`，控制器按 `§1–§9` 分节。
 
 修改后最稳妥是在真实 DSH 里**完全退出再启动**验证；以 `link:` 方式安装时，窗口
-重载也会从磁盘重新加载 `client.js`（控制台里那行 `v1.2.4 module evaluated` 会再打
+重载也会从磁盘重新加载 `client.js`（控制台里那行 `v1.2.5 module evaluated` 会再打
 一次）。从 GitHub / 市场安装的副本需要重新安装才会换版本。
 
 ---

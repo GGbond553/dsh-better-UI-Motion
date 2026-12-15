@@ -55,6 +55,8 @@ window.__ModuleLoader__.load({
   --dsm-t-3: calc(340ms * var(--dsm-scale));
   --dsm-t-4: calc(480ms * var(--dsm-scale));
   --dsm-blur: 8px;
+  /* Must match SETTINGS_DEFAULTS.saturate (130). */
+  --dsm-saturate: 130%;
   /* Must match SETTINGS_DEFAULTS (alpha 40, dark derived at 80%). The settings
      store overwrites these inline on <html>; the tokens here are the fallback
      for the brief before JS runs. */
@@ -213,8 +215,8 @@ window.__ModuleLoader__.load({
   background-image:
     radial-gradient(120% 90% at 50% -40%, rgba(255, 255, 255, 0.16), transparent 58%),
     linear-gradient(180deg, rgba(255, 255, 255, 0.07), transparent 22%, rgba(0, 0, 0, 0.10) 100%);
-  -webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(130%);
-  backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(130%);
+  -webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%));
+  backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%));
   box-shadow:
     var(--dsw-elevation-soft),
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
@@ -287,8 +289,8 @@ body:not([data-ds-dark-theme]) [data-composer-card]::before {
   position: relative;
   background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) var(--dsm-glass-alpha, 40%), transparent) !important;
   background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.06), transparent 70%);
-  -webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(130%);
-  backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(130%);
+  -webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%));
+  backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.08),
     0 12px 34px -26px rgba(0, 0, 0, 0.6);
@@ -367,8 +369,8 @@ div[data-phase='active']:has(header[data-window-drag]) header[data-window-drag] 
       color-mix(in srgb, #fff 6%, transparent) 100%
     ),
     linear-gradient(180deg, rgba(255, 255, 255, 0.05), transparent 86%);
-  -webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(130%);
-  backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(130%);
+  -webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%));
+  backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   /* No seam between the lifted header and the transcript. */
   border-bottom: none;
@@ -1428,7 +1430,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.4 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.5 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -1528,6 +1530,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       && document.documentElement.dataset.dsmMotion === 'off'
     const chatOff = () => typeof document !== 'undefined'
       && document.documentElement.dataset.dsmChat === 'off'
+    const followOff = () => typeof document !== 'undefined'
+      && document.documentElement.dataset.dsmFollow === 'off'
     const overlaysOff = () => typeof document !== 'undefined'
       && document.documentElement.dataset.dsmOverlays === 'off'
 
@@ -1601,9 +1605,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     /** Persisted presentation preferences for the settings page. */
     const SETTINGS_KEY = 'dsh-better-ui-motion.settings.v1'
     const SETTINGS_DEFAULTS = {
-      motion: 'on', scale: 1, chat: 'on', disclosures: 'on', overlays: 'on',
-      model: 'on', glass: 'on', blur: 8, alpha: 40, sheen: 'focus', lazyRows: 'off',
-      sendScroll: 'smooth',
+      motion: 'on', scale: 1, chat: 'on', follow: 'on', disclosures: 'on', overlays: 'on',
+      model: 'on', glass: 'on', blur: 8, alpha: 40, saturate: 130, sheen: 'focus',
+      lazyRows: 'off', sendScroll: 'smooth',
     }
 
     /**
@@ -1616,24 +1620,30 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       const source = (typeof input === 'object' && input !== null) ? input : {}
       const onOff = (key) => (source[key] === 'off' ? 'off' : 'on')
       const lazy = source.lazyRows === 'on' ? 'on' : 'off'
-      const num = (key, min, max) => {
+      const num = (key, min, max, step) => {
         // Reject non-numbers outright: Number(null) and Number('') are 0, which
         // would otherwise clamp to the minimum instead of falling back to the
         // documented default.
         const value = source[key]
         if (typeof value !== 'number' || !Number.isFinite(value)) return SETTINGS_DEFAULTS[key]
-        return Math.min(max, Math.max(min, value))
+        const clamped = Math.min(max, Math.max(min, value))
+        // Land on the exact step the sliders present, rounded to two decimals:
+        // restored state, the readout and the DOM can never disagree by a
+        // float tail or by a value no control on the page could produce.
+        return Math.round(Math.round(clamped / step) * step * 100) / 100
       }
       return {
         motion: onOff('motion'),
-        scale: num('scale', 0.5, 1.5),
+        scale: num('scale', 0.25, 2, 0.05),
         chat: onOff('chat'),
+        follow: onOff('follow'),
         disclosures: onOff('disclosures'),
         overlays: onOff('overlays'),
         model: onOff('model'),
         glass: onOff('glass'),
-        blur: num('blur', 4, 24),
-        alpha: num('alpha', 20, 80),
+        blur: num('blur', 4, 24, 1),
+        alpha: num('alpha', 20, 80, 2),
+        saturate: num('saturate', 100, 200, 5),
         sheen: ['focus', 'always', 'off'].includes(source.sheen) ? source.sheen : SETTINGS_DEFAULTS.sheen,
         lazyRows: lazy,
         // How the viewport is handled when a message is sent from above the
@@ -1668,8 +1678,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       root.style.setProperty('--dsm-blur', `${clean.blur}px`)
       root.style.setProperty('--dsm-glass-alpha', `${clean.alpha}%`)
       root.style.setProperty('--dsm-glass-alpha-dark', `${Math.max(8, Math.round(clean.alpha * 0.8))}%`)
+      root.style.setProperty('--dsm-saturate', `${clean.saturate}%`)
       root.dataset.dsmMotion = clean.motion
       root.dataset.dsmChat = clean.chat
+      root.dataset.dsmFollow = clean.follow
       root.dataset.dsmDisclosures = clean.disclosures
       root.dataset.dsmOverlays = clean.overlays
       root.dataset.dsmModel = clean.model
@@ -1679,13 +1691,25 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       root.dataset.dsmSendScroll = clean.sendScroll
     }
 
-    const SETTINGS_ATTRS = ['dsmMotion', 'dsmChat', 'dsmDisclosures', 'dsmOverlays', 'dsmModel', 'dsmGlass', 'dsmSheen', 'dsmLazyRows', 'dsmSendScroll']
-    const SETTINGS_VARS = ['--dsm-scale', '--dsm-blur', '--dsm-glass-alpha', '--dsm-glass-alpha-dark']
+    const SETTINGS_ATTRS = ['dsmMotion', 'dsmChat', 'dsmFollow', 'dsmDisclosures', 'dsmOverlays', 'dsmModel', 'dsmGlass', 'dsmSheen', 'dsmLazyRows', 'dsmSendScroll']
+    const SETTINGS_VARS = ['--dsm-scale', '--dsm-blur', '--dsm-glass-alpha', '--dsm-glass-alpha-dark', '--dsm-saturate']
 
     function installSettings() {
       if (typeof document === 'undefined') return () => {}
       applySettings(readSettings())
+      // Every DSH window of this profile shares one localStorage. A change
+      // saved elsewhere arrives here as a `storage` event; re-read it so the
+      // root tokens never keep describing the choice that was replaced.
+      const onStorage = event => {
+        if (event === undefined || event === null || event.key === null || event.key === undefined || event.key === SETTINGS_KEY) {
+          applySettings(readSettings())
+        }
+      }
+      const canListen = typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+        && typeof window.removeEventListener === 'function'
+      if (canListen) window.addEventListener('storage', onStorage)
       return () => {
+        if (canListen) window.removeEventListener('storage', onStorage)
         const root = document.documentElement
         for (const key of SETTINGS_ATTRS) delete root.dataset[key]
         for (const key of SETTINGS_VARS) root.style.removeProperty(key)
@@ -1695,15 +1719,20 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     const SETTINGS_NS = 'dshBetterUiMotion'
     const SETTINGS_TEXT = {
       zh: {
-        description: '给对话流、菜单与控件加上非线性缓动，并把输入框变成可透视的液态玻璃卡片；模型切换器带标签切换与错峰菜单，推理等级保持原生样式。这里的设置只影响本插件，即时生效并记住。',
+        description: '调节动画的快慢与开关，以及输入框玻璃的模糊、透明度和饱和度。只影响本插件，改动即时生效并自动记住。',
         motion: '动效总开关',
-        motionHint: '关闭后全部动画停止，只保留静态玻璃外观',
+        motionHint: '关闭后全部动画停止，只保留静态外观',
         scale: '动效强度',
-        scaleHint: '整体缩放所有时长',
+        scaleHint: '整体缩放所有时长（0.25×–2×）',
         advanced: '高级控制',
-        advancedHint: '分别调整各区域的动效与玻璃参数',
+        advancedHint: '按区域、玻璃外观与实验功能分别调整',
+        groupMotion: '动效分区',
+        groupGlass: '玻璃外观',
+        groupExperimental: '实验功能',
         chat: '对话区动效',
         chatHint: '流式换行沉降、新行滚动揭示、发送文字上移动画',
+        follow: '输出时平滑跟随',
+        followHint: '模型输出时让新内容平滑滑入视野；关闭后恢复 DSH 原有的即时跟随',
         disclosures: '折叠高度动画',
         disclosuresHint: '过程分组、工具行、思考行、上下文注入与整轮折叠',
         overlays: '菜单、对话框与提示动画',
@@ -1715,7 +1744,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         lazyRows: '对话行懒渲染（实验）',
         lazyRowsHint: '滚出视口的行只保留占位尺寸，滚回来再渲染',
         sendScroll: '发送时视口',
-        sendScrollHint: '停在对话流上方发送消息时，视口怎么处理',
+        sendScrollHint: '停在对话流上方发送消息时，视口怎么处理；动效总开关关闭时按“直接到底部”执行',
         sendScrollSmooth: '平滑滑到底部',
         sendScrollKeep: '保持当前位置',
         sendScrollInstant: '直接到底部',
@@ -1723,23 +1752,32 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         blurHint: '数值越低，下面的内容越清楚',
         alpha: '玻璃透明度',
         alphaHint: '数值越低，输入框越透',
+        saturate: '玻璃饱和度',
+        saturateHint: '数值越高，玻璃后面的颜色越鲜艳',
         sheen: '光边流动',
         sheenHint: '默认只在输入框获得焦点时流动',
         sheenFocus: '聚焦时',
         sheenAlways: '常亮',
         sheenOff: '关闭',
         restore: '恢复默认',
+        allDefault: '全部为默认值',
+        changed: '已改动 {n} 项，自动保存',
       },
       en: {
-        description: 'Adds eased motion to the conversation flow, menus and controls, and turns the composer into a translucent glass card. The model switcher animates its label and staggered menu; the reasoning pane keeps the host presentation. These settings affect only this plugin, apply immediately and are remembered.',
+        description: 'Tune motion speed and switches, and the composer glass: blur, opacity and saturation. Only this plugin is affected; changes apply instantly and are remembered.',
         motion: 'Motion master switch',
         motionHint: 'Off stops every animation and keeps only the static glass look',
         scale: 'Motion scale',
-        scaleHint: 'Scales every duration together',
+        scaleHint: 'Scales every duration together (0.25×–2×)',
         advanced: 'Advanced controls',
-        advancedHint: 'Tune each surface and the glass separately',
+        advancedHint: 'Tune each motion surface, the glass look and experimental features separately',
+        groupMotion: 'Motion surfaces',
+        groupGlass: 'Glass appearance',
+        groupExperimental: 'Experimental',
         chat: 'Conversation motion',
         chatHint: 'Streaming settle, new-row reveal and the send text lift',
+        follow: 'Smooth follow while writing',
+        followHint: 'Lets new content glide into view while the model writes; off restores the stock instant follow',
         disclosures: 'Disclosure heights',
         disclosuresHint: 'Process groups, tool rows, reasoning rows, context rows and the whole-turn fold',
         overlays: 'Menus, dialogs and tooltips',
@@ -1751,7 +1789,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         lazyRows: 'Lazy conversation rows (experimental)',
         lazyRowsHint: 'Rows outside the viewport keep a placeholder size and render when scrolled back',
         sendScroll: 'Viewport on send',
-        sendScrollHint: 'What happens when you send while reading above the tail',
+        sendScrollHint: 'What happens when you send while reading above the tail; jumps when the motion switch is off',
         sendScrollSmooth: 'Glide to the bottom',
         sendScrollKeep: 'Stay where I am',
         sendScrollInstant: 'Jump to the bottom',
@@ -1759,12 +1797,16 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         blurHint: 'Lower values reveal more of what is underneath',
         alpha: 'Glass opacity',
         alphaHint: 'Lower values make the composer more transparent',
+        saturate: 'Glass saturation',
+        saturateHint: 'Higher values make the colours behind the glass more vivid',
         sheen: 'Rim sweep',
         sheenHint: 'By default it only sweeps while the composer owns focus',
         sheenFocus: 'On focus',
         sheenAlways: 'Always',
         sheenOff: 'Off',
         restore: 'Restore defaults',
+        allDefault: 'Everything is at its default',
+        changed: '{n} changed · saved automatically',
       },
     }
     let settingsLocale = null
@@ -1801,25 +1843,35 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       ), control)
     }
 
+    /** A slider value as the readout shows it: no float tails, no unit math. */
+    function formatSettingValue(value, unit) {
+      const rounded = Number(Number(value).toFixed(2))
+      return (Number.isFinite(rounded) ? String(rounded) : String(value)) + unit
+    }
+
     /**
      * Apple-style on/off switch.
      *
      * A native 16px checkbox next to a 13px label reads as a form, and its hit
      * area is the glyph itself. This keeps the state model the store already
-     * uses (the `'on'`/`'off'` strings) and stays a real button with
-     * `role="switch"`, so Enter/Space, focus and assistive technology behave
-     * exactly as before; only the paint changes: a 38×22 track with an 18px
-     * knob that travels on the same curve as every other entrance here.
+     * uses (the 'on'/'off' strings) and stays a real button with
+     * role="switch", so Enter/Space, focus and assistive technology behave
+     * exactly as before; only the paint changes. Disabled switches stay in the
+     * tree, dimmed and inert, so a dependency (glass controls while glass is
+     * off, motion surfaces while motion is off) reads as unavailable without
+     * losing the choice already stored for it.
      */
-    function Switch({ checked, onChange, label }) {
+    function Switch({ checked, onChange, label, disabled = false }) {
       return React.createElement('button', {
         type: 'button', role: 'switch', 'aria-checked': checked ? 'true' : 'false',
-        'aria-label': label, onClick: () => onChange(!checked),
+        'aria-label': label, disabled: Boolean(disabled),
+        onClick: () => { if (!disabled) onChange(!checked) },
         style: {
           flex: '0 0 auto', position: 'relative', width: '38px', height: '22px',
-          padding: 0, margin: 0, borderRadius: '11px', border: 'none', cursor: 'pointer',
+          padding: 0, margin: 0, borderRadius: '11px', border: 'none',
+          cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.45 : 1,
           background: checked ? 'var(--dsw-alias-brand-primary)' : 'rgba(120, 120, 120, 0.34)',
-          transition: 'background-color 200ms ease', WebkitTapHighlightColor: 'transparent',
+          transition: 'background-color 200ms ease, opacity 160ms ease', WebkitTapHighlightColor: 'transparent',
         },
       }, React.createElement('span', {
         'aria-hidden': 'true',
@@ -1827,7 +1879,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           position: 'absolute', top: '2px', left: '2px', width: '18px', height: '18px',
           borderRadius: '50%', background: '#fff',
           boxShadow: '0 1px 2px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(0, 0, 0, 0.06)',
-          transform: `translateX(${checked ? 16 : 0}px)`,
+          transform: 'translateX(' + (checked ? 16 : 0) + 'px)',
           transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
         },
       }))
@@ -1841,7 +1893,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           flex: '0 0 auto', width: '7px', height: '7px', marginRight: '5px',
           borderRight: '1.5px solid var(--dsw-alias-label-tertiary)',
           borderBottom: '1.5px solid var(--dsw-alias-label-tertiary)',
-          transform: `translateY(-2px) rotate(${open ? 225 : 45}deg)`,
+          transform: 'translateY(-2px) rotate(' + (open ? 225 : 45) + 'deg)',
           transition: 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
         },
       })
@@ -1852,6 +1904,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       const t = useSettingsText()
       const [value, setValue] = React.useState(readSettings)
       const [advanced, setAdvanced] = React.useState(false)
+      const latest = React.useRef(value)
+      latest.current = value
       React.useEffect(() => {
         // Apply immediately (the variables are cheap), persist on a trailing
         // edge: dragging a slider fires a pointer event per pixel, and each
@@ -1860,41 +1914,79 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const timer = window.setTimeout(() => writeSettings(value), 150)
         return () => window.clearTimeout(timer)
       }, [value])
+      React.useEffect(() => () => {
+        // Unmount-only flush. Closing the settings page (or the window) inside
+        // the debounce window used to drop the last change; a ref keeps the
+        // latest value without re-registering this effect on every drag step.
+        writeSettings(latest.current)
+      }, [])
+      React.useEffect(() => {
+        // Another DSH window of this profile shares the same localStorage. Its
+        // write arrives as a storage event; adopt it instead of showing (and
+        // later overwriting it with) stale state. A null key means storage was
+        // cleared, which reads back as the defaults.
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+        const onStorage = event => {
+          if (event !== undefined && event !== null && event.key !== null && event.key !== undefined && event.key !== SETTINGS_KEY) return
+          setValue(readSettings())
+        }
+        window.addEventListener('storage', onStorage)
+        return () => {
+          if (typeof window.removeEventListener === 'function') window.removeEventListener('storage', onStorage)
+        }
+      }, [])
       const set = (key, next) => setValue(current => ({ ...current, [key]: next }))
-      const toggle = (key, label) => React.createElement(Switch, {
+      const motionPaused = value.motion === 'off'
+      const chatOff = value.chat === 'off'
+      const glassOff = value.glass === 'off'
+      const changed = Object.keys(SETTINGS_DEFAULTS).filter(key => value[key] !== SETTINGS_DEFAULTS[key]).length
+      const toggle = (key, label, disabled = false) => React.createElement(Switch, {
         checked: value[key] === 'on',
         label,
-        onChange: next => set(key, next ? 'on' : 'off'),
+        disabled,
+        onChange: next => { if (!disabled) set(key, next ? 'on' : 'off') },
       })
-      const slider = (key, min, max, step, unit) => React.createElement('span', {
-        style: { display: 'inline-flex', alignItems: 'center', gap: '8px' },
+      const slider = (key, min, max, step, unit, label, disabled = false) => {
+        const readout = formatSettingValue(value[key], unit)
+        return React.createElement('span', {
+          style: { display: 'inline-flex', alignItems: 'center', gap: '8px', opacity: disabled ? 0.45 : 1 },
+        },
+          React.createElement('input', {
+            type: 'range', min, max, step, value: value[key],
+            'aria-label': label, 'aria-valuetext': readout, disabled: Boolean(disabled),
+            style: { width: '140px', accentColor: 'var(--dsw-alias-brand-primary)', cursor: disabled ? 'default' : 'pointer' },
+            onChange: event => { if (!disabled) set(key, Number(event.target.value)) },
+          }),
+          React.createElement('span', {
+            style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', width: '48px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' },
+          }, readout),
+        )
+      }
+      const segment = (key, options, label, disabled = false) => React.createElement('span', {
+        role: 'group', 'aria-label': label,
+        style: { display: 'inline-flex', gap: '4px', flexWrap: 'wrap', justifyContent: 'flex-end', opacity: disabled ? 0.45 : 1 },
       },
-        React.createElement('input', {
-          type: 'range', min, max, step, value: value[key],
-          style: { width: '130px', accentColor: 'var(--dsw-alias-brand-primary)' },
-          onChange: event => set(key, Number(event.target.value)),
-        }),
-        React.createElement('span', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', width: '42px', textAlign: 'right' } },
-          `${value[key]}${unit}`),
-      )
-      const segment = (key, options) => React.createElement('span', { style: { display: 'inline-flex', gap: '4px', flexWrap: 'wrap', justifyContent: 'flex-end' } },
-        options.map(([id, label]) =>
+        options.map(([id, text]) =>
           React.createElement('button', {
-            key: id, type: 'button',
+            key: id, type: 'button', disabled: Boolean(disabled),
             'aria-pressed': value[key] === id ? 'true' : 'false',
-            onClick: () => set(key, id),
+            onClick: () => { if (!disabled) set(key, id) },
             style: {
               padding: '4px 10px', borderRadius: '999px', border: '0.5px solid var(--dsw-alias-border-l2)',
               background: value[key] === id ? 'var(--dsw-alias-interactive-bg-hover-solid)' : 'transparent',
-              color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', cursor: 'pointer',
+              color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', cursor: disabled ? 'default' : 'pointer',
               transition: 'background-color 160ms ease',
             },
-          }, label),
+          }, text),
         ),
       )
-      const advancedRow = (key, label, hint) => React.createElement(SettingRow, {
-        key, label, hint, control: toggle(key, label),
+      const advancedRow = (key, label, hint, disabled = false) => React.createElement(SettingRow, {
+        key, label, hint, control: toggle(key, label, disabled),
       })
+      const group = text => React.createElement('div', {
+        key: 'group:' + text, role: 'presentation',
+        style: { paddingTop: '12px', paddingBottom: '2px', fontSize: '11px', fontWeight: 600, letterSpacing: '0.04em', color: 'var(--dsw-alias-label-tertiary)' },
+      }, text)
       return React.createElement('div', {
         style: { display: 'flex', flexDirection: 'column', gap: '4px', padding: '4px 0 24px', maxWidth: '640px' },
       },
@@ -1904,15 +1996,18 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       React.createElement('p', {
         style: { margin: '0 0 8px', fontSize: '12px', lineHeight: 1.6, color: 'var(--dsw-alias-label-secondary)' },
       }, t('description')),
-      React.createElement(SettingRow, { label: t('motion'), hint: t('motionHint'), control: toggle('motion', t('motion')) }),
-      React.createElement(SettingRow, { label: t('scale'), hint: t('scaleHint'), control: slider('scale', 0.5, 1.5, 0.1, '×') }),
+      React.createElement(SettingRow, { key: 'motion', label: t('motion'), hint: t('motionHint'), control: toggle('motion', t('motion')) }),
       React.createElement(SettingRow, {
-        label: t('sendScroll'), hint: t('sendScrollHint'),
+        key: 'scale', label: t('scale'), hint: t('scaleHint'),
+        control: slider('scale', 0.25, 2, 0.05, '×', t('scale'), motionPaused),
+      }),
+      React.createElement(SettingRow, {
+        key: 'sendScroll', label: t('sendScroll'), hint: t('sendScrollHint'),
         control: segment('sendScroll', [
           ['smooth', t('sendScrollSmooth')],
           ['keep', t('sendScrollKeep')],
           ['instant', t('sendScrollInstant')],
-        ]),
+        ], t('sendScroll')),
       }),
       React.createElement('button', {
         type: 'button',
@@ -1944,7 +2039,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         },
       }, React.createElement('div', {
         // Collapsed content stays mounted (a height of zero, not a removal) so
-        // the row heights never re-measure mid-animation; `inert` keeps its
+        // the row heights never re-measure mid-animation; inert keeps its
         // controls out of the tab order while it is invisible.
         inert: advanced ? undefined : '',
         'aria-hidden': advanced ? 'false' : 'true',
@@ -1954,26 +2049,56 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           transition: 'opacity 180ms linear',
         },
       },
-        advancedRow('chat', t('chat'), t('chatHint')),
-        advancedRow('disclosures', t('disclosures'), t('disclosuresHint')),
-        advancedRow('overlays', t('overlays'), t('overlaysHint')),
-        advancedRow('model', t('model'), t('modelHint')),
+        group(t('groupMotion')),
+        advancedRow('chat', t('chat'), t('chatHint'), motionPaused),
+        advancedRow('follow', t('follow'), t('followHint'), motionPaused || chatOff),
+        advancedRow('disclosures', t('disclosures'), t('disclosuresHint'), motionPaused),
+        advancedRow('overlays', t('overlays'), t('overlaysHint'), motionPaused),
+        advancedRow('model', t('model'), t('modelHint'), motionPaused),
+        group(t('groupGlass')),
         advancedRow('glass', t('glass'), t('glassHint')),
+        React.createElement(SettingRow, {
+          key: 'blur', label: t('blur'), hint: t('blurHint'),
+          control: slider('blur', 4, 24, 1, 'px', t('blur'), glassOff),
+        }),
+        React.createElement(SettingRow, {
+          key: 'alpha', label: t('alpha'), hint: t('alphaHint'),
+          control: slider('alpha', 20, 80, 2, '%', t('alpha'), glassOff),
+        }),
+        React.createElement(SettingRow, {
+          key: 'saturate', label: t('saturate'), hint: t('saturateHint'),
+          control: slider('saturate', 100, 200, 5, '%', t('saturate'), glassOff),
+        }),
+        React.createElement(SettingRow, {
+          key: 'sheen', label: t('sheen'), hint: t('sheenHint'),
+          control: segment('sheen', [['focus', t('sheenFocus')], ['always', t('sheenAlways')], ['off', t('sheenOff')]], t('sheen'), glassOff || motionPaused),
+        }),
+        group(t('groupExperimental')),
         advancedRow('lazyRows', t('lazyRows'), t('lazyRowsHint')),
-        React.createElement(SettingRow, { key: 'blur', label: t('blur'), hint: t('blurHint'), control: slider('blur', 4, 24, 1, 'px') }),
-        React.createElement(SettingRow, { key: 'alpha', label: t('alpha'), hint: t('alphaHint'), control: slider('alpha', 20, 80, 2, '%') }),
-        React.createElement(SettingRow, { key: 'sheen', label: t('sheen'), hint: t('sheenHint'), control: segment('sheen', [['focus', t('sheenFocus')], ['always', t('sheenAlways')], ['off', t('sheenOff')]]) }),
       )),
-      React.createElement('div', { style: { display: 'flex', justifyContent: 'flex-end', paddingTop: '12px' } },
+      React.createElement('div', {
+        style: {
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px',
+          paddingTop: '12px', borderTop: '0.5px solid var(--dsw-alias-border-l1)',
+        },
+      },
+        React.createElement('span', {
+          'aria-live': 'polite',
+          style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' },
+        }, changed === 0 ? t('allDefault') : t('changed').replace('{n}', String(changed))),
         React.createElement('button', {
           type: 'button',
-          onClick: () => setValue({ ...SETTINGS_DEFAULTS }),
+          disabled: changed === 0,
+          onClick: () => { if (changed !== 0) setValue({ ...SETTINGS_DEFAULTS }) },
           style: {
             padding: '5px 12px', borderRadius: '8px', border: '0.5px solid var(--dsw-alias-border-l2)',
-            background: 'transparent', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', cursor: 'pointer',
+            background: 'transparent', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px',
+            cursor: changed === 0 ? 'default' : 'pointer', opacity: changed === 0 ? 0.45 : 1,
+            transition: 'opacity 160ms ease, background-color 160ms ease',
           },
         }, t('restore')),
-      ))
+      ),
+      )
     }
 
     /** Register the settings page once React is resolvable; never throw. */
@@ -5284,7 +5409,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       const glideLive = () => glideFlow !== null && glideFlow.isConnected
         && glideScroller !== null && glideScroller.isConnected
-        && !document.hidden && !off() && !viewportHeld()
+        && !document.hidden && !off() && !followOff() && !viewportHeld()
         && bridge === null && pendingBridge === null && turnActive()
 
       function applyGlide() {
@@ -5334,6 +5459,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function onGlideScroll() {
         if (glideScroller === null) return
+        // "Smooth follow while writing" was switched off: give the viewport
+        // back to the host at once and drop every translate this controller
+        // wrote. The watch interval re-attaches it when the switch returns.
+        if (followOff()) { detachGlide(); return }
         const top = scrollTopNow(glideScroller)
         const previous = glideTop
         glideTop = top
@@ -5403,6 +5532,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       function attachGlide() {
         const flow = boundFlowEl
         const scroller = scrollEl
+        if (followOff()) return
         if (flow === null || scroller === null || !flow.isConnected || !scroller.isConnected) return
         if (flow === glideFlow && scroller === glideScroller) return
         detachGlide()
@@ -5466,7 +5596,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }
 
       function ensureGlide() {
-        if (!turnActive()) { detachGlide(); return }
+        if (!turnActive() || followOff()) { detachGlide(); return }
         if (glideFlow === null || glideScroller === null) attachGlide()
       }
 
@@ -5747,7 +5877,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       function beginSendView() {
         endSendView(true)
         if (scrollEl === null || !scrollEl.isConnected) return
-        const mode = sendScrollMode()
+        let mode = sendScrollMode()
+        // With motion off (or the system asking for reduced motion) "glide to
+        // the bottom" has no animation to offer: fall back to the host's own
+        // jump. "keep" is a position policy rather than motion, so it stays.
+        if (mode === 'smooth' && off()) mode = 'instant'
         if (mode === 'instant') return
         const from = readTop(scrollEl)
         // At the tail there is nothing to own: the follow is doing what the
@@ -7222,7 +7356,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.4 active (19 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.5 active (19 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only

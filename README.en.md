@@ -7,7 +7,7 @@
 <h3 align="center">A motion + glass layer for DeepSeek Harness</h3>
 
 <p align="center">
-  Rows grow from zero height · the viewport keeps following · a send is one timeline · zero dependencies · one file · switchable per surface
+  Smooth animations for messages, replies, sending, collapsible sections, menus and controls · a translucent glass composer · zero dependencies · one file · switchable per surface
 </p>
 
 <p align="center">
@@ -97,7 +97,7 @@ appearance and drops the animation.
 ## The motion, in detail
 
 All durations below are what the current build actually runs. Every one is multiplied by
-`--dsm-scale` (0.5–1.5 in Settings; 0 turns the whole layer off).
+`--dsm-scale` (0.25–2 in Settings; 0 turns the whole layer off).
 
 ### 1. The row growth curve: the signature effect
 
@@ -325,7 +325,7 @@ Animation is easy; not jittering, not stuttering and not fighting the user is th
 Open **Plugins → Add plugin** and paste this line into "Package name or address":
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-better-ui-motion-1.2.4.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.5/dsh-better-ui-motion-1.2.5.tgz
 ```
 
 That downloads the 140 KB prebuilt package instead of cloning the repository. Pasting the repository
@@ -335,8 +335,8 @@ repository, icons and docs included, and is noticeably slower.
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.2.4 module evaluated
-[dsh-better-ui-motion] v1.2.4 active (19 controllers)
+[dsh-better-ui-motion] v1.2.5 module evaluated
+[dsh-better-ui-motion] v1.2.5 active (19 controllers)
 ```
 
 ### 2. Plugin market
@@ -351,14 +351,14 @@ Search for `dsh-better-UI&Motion` or `dsh-better-ui-motion` in the DeepSeek Harn
 ### 3. Command line (cmd / PowerShell only)
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-better-ui-motion-1.2.4.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.5/dsh-better-ui-motion-1.2.5.tgz
 ```
 
 Git Bash and other MSYS shells do not resolve an extensionless `dsh` through `PATHEXT`, so they need
 the extension:
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.4/dsh-better-ui-motion-1.2.4.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.5/dsh-better-ui-motion-1.2.5.tgz
 ```
 
 The four ways this looks broken when it is not:
@@ -393,24 +393,43 @@ as with install.
 Open **Settings → Plugins → 动效&UI** (the rail entry and the page title are both the product
 name — the package name never appears in the UI). Every on/off is an Apple-style switch, and
 "Advanced controls" is a disclosure: click the row and it expands, with the chevron turning.
+Inside it is grouped into Motion surfaces, Glass appearance and Experimental.
+
+The three everyday settings sit on top: motion master switch, motion scale and viewport on send.
+The rest lives in Advanced controls:
 
 | Setting | Default | Range | Effect |
 |---|---|---|---|
 | Motion master switch | On | On / Off | Stops all animation, keeps the static look |
-| Motion scale | 1× | 0.5–1.5 | Multiplies every duration |
+| Motion scale | 1× | 0.25–2 (step 0.05) | Multiplies every duration |
 | Viewport on send | Glide to the bottom | Glide / Stay / Jump | What happens when you send from above the tail (below) |
 | Conversation motion | On | On / Off | Row stage, send timeline, session switch |
+| Smooth follow while writing | On | On / Off | Lets new content glide into view while the model writes; off restores the stock instant follow (needs Conversation motion) |
 | Disclosure heights | On | On / Off | Process groups, tool/reasoning cards, whole-turn fold |
 | Menus and overlays | On | On / Off | Menu/dialog/tooltip enter and exit |
 | Model switcher motion | On | On / Off | Label swap and dropdown stagger |
-| Composer glass | On | On / Off | Off restores an opaque composer |
-| Glass blur | 8px | 4–24 | Lower reveals more underneath |
-| Glass opacity | 40% | 20–80 | Lower is more transparent |
+| Composer glass | On | On / Off | Off restores the opaque composer, bubbles and header |
+| Glass blur | 8px | 4–24 (step 1) | Lower reveals more underneath |
+| Glass opacity | 40% | 20–80 (step 2) | Lower is more transparent |
+| Glass saturation | 130% | 100–200 (step 5) | Higher makes colours behind the glass more vivid |
 | Rim sweep | On focus | Focus / Always / Off | Default sweeps once when the composer gains focus |
 | Lazy rows (experimental) | Off | On / Off | Off-screen rows keep only a placeholder size |
 | UI language | Follows DSH | 中文 / English | Settings copy follows Settings → General → Language immediately |
 
-Changes apply immediately and persist. "Restore defaults" resets everything.
+Changes apply immediately and persist (a 150ms trailing write while you drag; closing the settings
+page or the window flushes the last change at once). The footer shows how many settings differ from
+their defaults, "Restore defaults" resets everything and is dimmed when nothing changed. Another DSH
+window that writes the settings reaches this one through a `storage` event. Out-of-range or
+off-step stored numbers are clamped and snapped to the control's step, and fields that cannot be
+read fall back to their defaults.
+
+Dependencies are visible on the controls: with the motion master switch off, scale, the motion
+surfaces, smooth follow and the rim sweep dim and become inoperable; with Conversation motion off,
+smooth follow dims too; with Composer glass off, blur, opacity, saturation and the rim sweep dim.
+Dimming never forgets the stored choice — turning the parent back on restores it. "Stay where I am"
+for Viewport on send is a position policy rather than motion, so it always stays available; when
+motion is off or the system asks for reduced motion, "Glide to the bottom" behaves as "Jump to the
+bottom".
 
 "Viewport on send" has three settings:
 
@@ -429,7 +448,11 @@ Changes apply immediately and persist. "Restore defaults" resets everything.
 
 - **Slower / faster:** the Motion scale setting, or `:root { --dsm-scale }` directly.
 - **Everything off:** `--dsm-scale: 0`, or the master switch.
+- **Native scrolling only:** turn off Smooth follow while writing; output falls back to the stock
+  instant follow while every other motion stays.
 - **Only the material off:** turn off Composer glass; motion stays.
+- **Shape the glass:** blur (4–24px), opacity (20–80%), saturation (100–200%) and rim sweep
+  (focus / always / off) are all in Advanced controls.
 - **OS level:** enabling Reduce motion keeps the static appearance and drops animation.
 - Disabling the bundle removes the stylesheet, markers and listeners; the stock UI returns.
 
@@ -543,9 +566,10 @@ DSH **0.3.0-rc.1 and 0.3.0-rc.2**, declared as `engines.dsh: "^0.3.0-rc.1"` (whi
 "no animation" — never an exception and never a half-written state.
 
 **Can I turn parts of it off?**
-Yes: a master switch, a speed scale (0.5–1.5×), seven per-surface switches (conversation, disclosure,
-overlays, model switcher, glass, lazy rows) and the "viewport on send" choice. All apply and persist
-immediately.
+Yes: a master switch, a speed scale (0.25–2×), eight switches (the master plus seven per-surface ones:
+conversation, smooth follow, disclosures, overlays, model switcher, composer glass, lazy rows), the
+glass blur / opacity / saturation / rim sweep controls and the "viewport on send" choice. All apply
+and persist immediately.
 
 **Does uninstalling leave anything behind?**
 No. Disabling removes the stylesheet, every `data-dsm-*` marker, listener and observer; disposing
@@ -555,7 +579,7 @@ mid-animation clears the inline heights, masks and rims it owned, and the app re
 Check in order: ① the OS "reduce motion" setting (the plugin degrades to the static look);
 ② the master or per-surface switch; ③ a host upgrade that moved an anchor (the UI works, nothing
 moves — please open an issue with your DSH version); ④ another bundle replaced the plugin
-(the console should say `[dsh-better-ui-motion] v1.2.4 active (19 controllers)`; no line means it
+(the console should say `[dsh-better-ui-motion] v1.2.5 active (19 controllers)`; no line means it
 is not loaded).
 
 **The glass looks blurry on Windows?**
@@ -583,7 +607,7 @@ a controllable fake DOM and a fake clock — no browser required:
 |---|---|
 | `scripts/smoke-apply.cjs` | All 19 controllers install and dispose, without touching a missing API |
 | `scripts/session-switch.cjs` | A session switch starts its entrance **inside the committing callback**, and never replays |
-| `scripts/settings-render.cjs` | No checkboxes, 7 switches, a `0fr/1fr` panel, out-of-range values clamped |
+| `scripts/settings-render.cjs` | No checkboxes; 8 switches and 4 sliders, group headings and a `0fr/1fr` panel; out-of-range / off-step values clamped and snapped; dependent controls disabled; restore defaults; unmount flush; cross-window `storage` sync |
 | `scripts/row-stage.cjs` | An empty row stays at 0px; once filled it grows `0,1,2,4,…,38` monotonically to its content height |
 | `scripts/send-view.cjs` | The instant jump is refused and eased instead; `keep` does not move; a send always ends on the floor |
 
@@ -611,7 +635,7 @@ the plugin's own send diagnostics in `localStorage['dsh-better-ui-motion.diagnos
 node --check client.js          # syntax
 node scripts/smoke-apply.cjs    # DOM shim smoke test; expect SMOKE_OK effects: 19 disposers: 19
 node scripts/session-switch.cjs # session-switch ordering; expect SESSION_SWITCH_OK plays: 4
-node scripts/settings-render.cjs# settings page shape; expect SETTINGS_OK switches: 7
+node scripts/settings-render.cjs # settings page shape; expect SETTINGS_OK switches: 8
 node scripts/row-stage.cjs      # row entrance, frame by frame; expect ROW_STAGE_OK first: 0 sliver: 0
 node scripts/send-view.cjs      # viewport on send; expect SEND_VIEW_OK ...
 node scripts/resource-count.cjs # observer/listener counts
@@ -623,7 +647,7 @@ files); `index.js` is an empty Host half. The stylesheet lives in `§0`; control
 
 After a change, the safest check is a real DSH with a **full quit and restart**. When the plugin is
 installed with `link:` a window reload also re-reads `client.js` from disk (the
-`v1.2.4 module evaluated` line appears again in the console); a copy installed from GitHub or the
+`v1.2.5 module evaluated` line appears again in the console); a copy installed from GitHub or the
 market has to be reinstalled to change version.
 
 ---

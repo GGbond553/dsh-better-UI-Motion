@@ -1,8 +1,8 @@
 {
   "name": "dsh-better-ui-motion",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "type": "module",
-  "description": "Motion-first UI layer for DeepSeek Harness: eased conversation rows, disclosure heights, send timeline, menus and controls, plus a liquid-glass composer.",
+  "description": "Motion-first UI layer for DeepSeek Harness: gentle animations for message rows, streaming replies, sending, collapsible sections, menus and controls, plus a translucent glass composer.",
   "license": "MIT",
   "author": "GGbond553",
   "engines": {
