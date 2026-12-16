@@ -354,6 +354,7 @@ assert.strictEqual(documentElement.style.getPropertyValue('--dsm-scale'), '1')
 assert.strictEqual(documentElement.style.getPropertyValue('--dsm-blur'), '8px')
 assert.strictEqual(documentElement.style.getPropertyValue('--dsm-glass-alpha'), '40%')
 assert.strictEqual(documentElement.style.getPropertyValue('--dsm-glass-alpha-dark'), '32%')
+assert.strictEqual(documentElement.style.getPropertyValue('--dsm-bubble-fill'), '70%', 'question bubbles default to a denser 70% fill')
 assert.strictEqual(loads > 0, true, 'the page read the stored settings')
 
 // The advanced block is a disclosure, closed, and its panel is a grid row.
@@ -432,7 +433,7 @@ assert.strictEqual(rangeByLabel(tree, '动效强度').props.disabled, true, 'sca
 for (const label of ['对话区动效', '输出时平滑跟随', '折叠高度动画', '菜单、对话框与提示动画', '模型切换器动画']) {
   assert.strictEqual(switchByLabel(tree, label).props.disabled, true, label + ' is dimmed while motion is off')
 }
-assert.strictEqual(switchByLabel(tree, '输入框玻璃外观').props.disabled, false, 'glass switch stays operable')
+assert.strictEqual(switchByLabel(tree, '玻璃外观').props.disabled, false, 'glass switch stays operable')
 assert.strictEqual(rangeByLabel(tree, '玻璃模糊').props.disabled, false, 'glass stays adjustable while motion is off')
 assert.strictEqual(rangeByLabel(tree, '玻璃饱和度').props.disabled, false)
 for (const text of ['聚焦时', '常亮', '关闭']) {
@@ -454,6 +455,7 @@ assert.deepStrictEqual(ranges(tree).map(node => node.props.value), [1.05, 10, 42
 assert.deepStrictEqual(ranges(tree).map(node => node.props['aria-valuetext']), ['1.05×', '10px', '42%', '175%'],
   'the readout shows the snapped value')
 assert.strictEqual(documentElement.style.getPropertyValue('--dsm-glass-alpha-dark'), '34%', 'dark opacity derives from the snapped value')
+assert.strictEqual(documentElement.style.getPropertyValue('--dsm-bubble-fill'), '72%', 'bubble fill derives from the snapped opacity')
 assert.strictEqual(documentElement.dataset.dsmSheen, 'always')
 
 stored.set(KEY, JSON.stringify({ saturate: 999 }))
@@ -532,6 +534,12 @@ assert.strictEqual(pendingState.scale, 1.35)
 const afterScale = render({ 1: pendingState })
 assert.strictEqual(documentElement.style.getPropertyValue('--dsm-scale'), '1.35')
 assert.strictEqual(rangeByLabel(afterScale, '动效强度').props['aria-valuetext'], '1.35×')
+pendingState = null
+rangeByLabel(afterScale, '玻璃透明度').props.onChange({ target: { value: '80' } })
+assert.strictEqual(pendingState.alpha, 80, 'opacity slider writes a number')
+const afterAlpha = render({ 1: pendingState })
+assert.strictEqual(documentElement.style.getPropertyValue('--dsm-glass-alpha'), '80%')
+assert.strictEqual(documentElement.style.getPropertyValue('--dsm-bubble-fill'), '92%', 'bubble fill caps at 92% to stay readable')
 
 /* --- 5. glass off disables only its own detail controls ---------------- */
 
@@ -545,8 +553,8 @@ for (const text of ['聚焦时', '常亮', '关闭']) {
   const button = findAll(treeGlass, node => node.props['aria-pressed'] !== undefined && textOf(node) === text)[0]
   assert.strictEqual(button.props.disabled, true, 'rim sweep (' + text + ') is disabled while glass is off')
 }
-assert.strictEqual(switchByLabel(treeGlass, '输入框玻璃外观').props.disabled, false, 'the glass switch itself stays operable')
-assert.strictEqual(switchByLabel(treeGlass, '输入框玻璃外观').props['aria-checked'], 'false')
+assert.strictEqual(switchByLabel(treeGlass, '玻璃外观').props.disabled, false, 'the glass switch itself stays operable')
+assert.strictEqual(switchByLabel(treeGlass, '玻璃外观').props['aria-checked'], 'false')
 assert.strictEqual(rangeByLabel(treeGlass, '动效强度').props.disabled, false, 'motion controls are unaffected by glass')
 assert.strictEqual(switchByLabel(treeGlass, '输出时平滑跟随').props.disabled, false)
 assert.strictEqual(buttonByLabel(treeGlass, '玻璃饱和度').props.value, 130, 'disabled sliders still show the stored value')
@@ -619,14 +627,16 @@ const published = {
   sendScroll: documentElement.dataset.dsmSendScroll,
   follow: documentElement.dataset.dsmFollow,
   saturate: documentElement.style.getPropertyValue('--dsm-saturate'),
+  bubble: documentElement.style.getPropertyValue('--dsm-bubble-fill'),
 }
 for (const dispose of disposers) dispose()
 assert.strictEqual(documentElement.dataset.dsmFollow, undefined, 'dsmFollow is removed with the plugin')
 assert.strictEqual(documentElement.dataset.dsmSendScroll, undefined)
 assert.strictEqual(documentElement.style.getPropertyValue('--dsm-saturate'), '', 'the saturation token is removed with the plugin')
+assert.strictEqual(documentElement.style.getPropertyValue('--dsm-bubble-fill'), '', 'the bubble fill token is removed with the plugin')
 assert.strictEqual(windowListeners.get('storage').length, listenersBeforeDispose - 1, 'the plugin storage listener is removed with the plugin')
 
 console.log('SETTINGS_OK switches:', all.length, 'advanced:', advanced.props['aria-expanded'],
-  'motion:', published.motion, 'sendScroll:', published.sendScroll, 'follow:', published.follow, 'saturate:', published.saturate)
+  'motion:', published.motion, 'sendScroll:', published.sendScroll, 'follow:', published.follow, 'saturate:', published.saturate, 'bubble:', published.bubble)
 // The client's own timers (the 1s session watch) would keep this shim alive.
 process.exit(0)

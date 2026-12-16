@@ -7,7 +7,7 @@
 <h3 align="center">A motion + glass layer for DeepSeek Harness</h3>
 
 <p align="center">
-  Smooth animations for messages, replies, sending, collapsible sections, menus and controls · a translucent glass composer · zero dependencies · one file · switchable per surface
+  Smooth animations for messages, replies, sending, collapsible sections, menus and controls · a translucent glass composer and question bubbles · zero dependencies · one file · switchable per surface
 </p>
 
 <p align="center">
@@ -31,8 +31,8 @@ how an answer grows into place, how a menu arrives, how a send finishes. The plu
 reskin the app, change models, or touch conversation data. It replaces hard cuts with eased
 transitions that have direction, rhythm and a settled end state.
 
-> **Motion is the point.** The frosted composer and light rim are part of the package, but they are
-> the surface, not the feature. The work went into the movement described below.
+> **Motion is the point.** The frosted composer, question bubbles and light rim are part of the
+> package, but they are the surface, not the feature. The work went into the movement described below.
 
 ## The 30-second version
 
@@ -46,7 +46,7 @@ If any line below sounds familiar, this plugin is for you:
 | Sending from history teleports you to the bottom | **Viewport on send**: glide to the bottom / stay where I am / jump, your choice |
 | Process groups and tool cards snap open and shut | Height opens over 340ms and closes over 260ms, one shared curve |
 | Menus, dropdowns and dialogs cut instead of arriving | 200–260ms entrances, 150ms cloned exits |
-| It works, but it looks like a static screenshot | One shared easing set plus a liquid-glass composer (switchable) |
+| It works, but it looks like a static screenshot | One shared easing set plus a liquid-glass composer and question bubbles (switchable) |
 
 It does **not** reskin the app, change models or touch conversation data; it only animates through
 the contract the host publishes (`data-*` / `role`). No dependencies, no build step — `client.js`
@@ -62,6 +62,7 @@ is the whole thing.
 - [Why it feels smooth](#why-it-feels-smooth)
 - [Install](#install)
 - [Settings](#settings)
+- [Question-bubble glass material](#question-bubble-glass-material)
 - [Tuning and turning it off](#tuning-and-turning-it-off)
 - [Performance](#performance)
 - [Compatibility and fallback](#compatibility-and-fallback)
@@ -234,7 +235,7 @@ them would reflow the whole transcript.
 
 ### 9. While the model writes: continuous follow, no stop at the floor
 
-This is the core 1.1.0 fix. The host's own follow assigns `scrollTop` directly within 25px of the
+This is the core fix. The host's own follow assigns `scrollTop` directly within 25px of the
 floor, so once it catches up with the output, the scroll has no animation left; a paragraph that
 briefly touches the floor stops the motion even though the model keeps writing. Now:
 
@@ -325,7 +326,7 @@ Animation is easy; not jittering, not stuttering and not fighting the user is th
 Open **Plugins → Add plugin** and paste this line into "Package name or address":
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.5/dsh-better-ui-motion-1.2.5.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.6/dsh-better-ui-motion-1.2.6.tgz
 ```
 
 That downloads the 140 KB prebuilt package instead of cloning the repository. Pasting the repository
@@ -335,8 +336,8 @@ repository, icons and docs included, and is noticeably slower.
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.2.5 module evaluated
-[dsh-better-ui-motion] v1.2.5 active (19 controllers)
+[dsh-better-ui-motion] v1.2.6 module evaluated
+[dsh-better-ui-motion] v1.2.6 active (19 controllers)
 ```
 
 ### 2. Plugin market
@@ -351,14 +352,14 @@ Search for `dsh-better-UI&Motion` or `dsh-better-ui-motion` in the DeepSeek Harn
 ### 3. Command line (cmd / PowerShell only)
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.5/dsh-better-ui-motion-1.2.5.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.6/dsh-better-ui-motion-1.2.6.tgz
 ```
 
 Git Bash and other MSYS shells do not resolve an extensionless `dsh` through `PATHEXT`, so they need
 the extension:
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.5/dsh-better-ui-motion-1.2.5.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.6/dsh-better-ui-motion-1.2.6.tgz
 ```
 
 The four ways this looks broken when it is not:
@@ -408,9 +409,9 @@ The rest lives in Advanced controls:
 | Disclosure heights | On | On / Off | Process groups, tool/reasoning cards, whole-turn fold |
 | Menus and overlays | On | On / Off | Menu/dialog/tooltip enter and exit |
 | Model switcher motion | On | On / Off | Label swap and dropdown stagger |
-| Composer glass | On | On / Off | Off restores the opaque composer, bubbles and header |
+| Glass appearance | On | On / Off | Shared by the composer, question bubbles and header; off restores the opaque look |
 | Glass blur | 8px | 4–24 (step 1) | Lower reveals more underneath |
-| Glass opacity | 40% | 20–80 (step 2) | Lower is more transparent |
+| Glass opacity | 40% | 20–80 (step 2) | Lower makes the composer and bubbles more transparent |
 | Glass saturation | 130% | 100–200 (step 5) | Higher makes colours behind the glass more vivid |
 | Rim sweep | On focus | Focus / Always / Off | Default sweeps once when the composer gains focus |
 | Lazy rows (experimental) | Off | On / Off | Off-screen rows keep only a placeholder size |
@@ -425,7 +426,7 @@ read fall back to their defaults.
 
 Dependencies are visible on the controls: with the motion master switch off, scale, the motion
 surfaces, smooth follow and the rim sweep dim and become inoperable; with Conversation motion off,
-smooth follow dims too; with Composer glass off, blur, opacity, saturation and the rim sweep dim.
+smooth follow dims too; with Glass appearance off, blur, opacity, saturation and the rim sweep dim.
 Dimming never forgets the stored choice — turning the parent back on restores it. "Stay where I am"
 for Viewport on send is a position policy rather than motion, so it always stays available; when
 motion is off or the system asks for reduced motion, "Glide to the bottom" behaves as "Jump to the
@@ -444,15 +445,26 @@ bottom".
 
 ---
 
+## Question-bubble glass material
+
+Every question you send — the bubble the host tags with `data-message-bubble` — is now its own piece of liquid glass:
+
+- **Keeps the bubble's own hue.** The fill starts from DSH's own bubble colour (pale blue in the light theme, deep neutral slate in the dark one) and adds a translucent refraction gradient, so it still reads at a glance as "the message I asked".
+- **Three layers of light.** A white highlight at the top-left, a one-pixel light rim cut at 135°, and a cool blue inner refraction at the bottom; each theme has its own values, with text contrast first.
+- **Real backdrop blur.** `backdrop-filter: blur() saturate()` shares Blur and Saturation with the composer and header from Settings; the fill follows the same opacity slider, a little denser on bubbles to stay readable (70% at the default, 50–92% across the 20–80 opacity slider).
+- **Switchable.** Turning off Glass appearance restores the bubble, composer and header to DSH's stock opaque look together.
+
+---
+
 ## Tuning and turning it off
 
 - **Slower / faster:** the Motion scale setting, or `:root { --dsm-scale }` directly.
 - **Everything off:** `--dsm-scale: 0`, or the master switch.
 - **Native scrolling only:** turn off Smooth follow while writing; output falls back to the stock
   instant follow while every other motion stays.
-- **Only the material off:** turn off Composer glass; motion stays.
+- **Only the material off:** turn off Glass appearance; motion stays.
 - **Shape the glass:** blur (4–24px), opacity (20–80%), saturation (100–200%) and rim sweep
-  (focus / always / off) are all in Advanced controls.
+  (focus / always / off) are all in Advanced controls; the first three apply to the composer, question bubbles and header alike.
 - **OS level:** enabling Reduce motion keeps the static appearance and drops animation.
 - Disabling the bundle removes the stylesheet, markers and listeners; the stock UI returns.
 
@@ -567,7 +579,7 @@ DSH **0.3.0-rc.1 and 0.3.0-rc.2**, declared as `engines.dsh: "^0.3.0-rc.1"` (whi
 
 **Can I turn parts of it off?**
 Yes: a master switch, a speed scale (0.25–2×), eight switches (the master plus seven per-surface ones:
-conversation, smooth follow, disclosures, overlays, model switcher, composer glass, lazy rows), the
+conversation, smooth follow, disclosures, overlays, model switcher, glass appearance, lazy rows), the
 glass blur / opacity / saturation / rim sweep controls and the "viewport on send" choice. All apply
 and persist immediately.
 
@@ -579,13 +591,14 @@ mid-animation clears the inline heights, masks and rims it owned, and the app re
 Check in order: ① the OS "reduce motion" setting (the plugin degrades to the static look);
 ② the master or per-surface switch; ③ a host upgrade that moved an anchor (the UI works, nothing
 moves — please open an issue with your DSH version); ④ another bundle replaced the plugin
-(the console should say `[dsh-better-ui-motion] v1.2.5 active (19 controllers)`; no line means it
+(the console should say `[dsh-better-ui-motion] v1.2.6 active (19 controllers)`; no line means it
 is not loaded).
 
 **The glass looks blurry on Windows?**
 `backdrop-filter` needs GPU compositing. Over remote desktop, on a virtual GPU or with hardware
 acceleration disabled it degrades to a flat translucency — everything keeps working, there is just
-no real blur. Lower "Glass blur" or switch the glass off and keep the motion.
+no real blur (the composer, question bubbles and header alike). Lower "Glass blur" or switch the
+glass off and keep the motion.
 
 **Will it conflict with other plugins?**
 It only reads the contract the host publishes (`data-*` / `role` / `aria-*`). It does not patch build
@@ -600,8 +613,9 @@ drawn.
 
 ## How it is verified
 
-`client.js` is a single file with no build step, so every assertion runs the real controllers against
-a controllable fake DOM and a fake clock — no browser required:
+`client.js` is a single file with no build step. The controller assertions run the real controllers
+against a controllable fake DOM and a fake clock — no browser required; a read-only version audit
+sits alongside them:
 
 | Script | What it asserts |
 |---|---|
@@ -610,6 +624,7 @@ a controllable fake DOM and a fake clock — no browser required:
 | `scripts/settings-render.cjs` | No checkboxes; 8 switches and 4 sliders, group headings and a `0fr/1fr` panel; out-of-range / off-step values clamped and snapped; dependent controls disabled; restore defaults; unmount flush; cross-window `storage` sync |
 | `scripts/row-stage.cjs` | An empty row stays at 0px; once filled it grows `0,1,2,4,…,38` monotonically to its content height |
 | `scripts/send-view.cjs` | The instant jump is refused and eased instead; `keep` does not move; a send always ends on the floor |
+| `scripts/version-audit.cjs` | Version audit: every plugin version token in public text files must equal `package.json`; the two `client.js` boot lines, both README install URLs and console samples, and the newest CHANGELOG entry must all name the current version; old numbers are allowed only in CHANGELOG history |
 
 The numbers in this document came from measuring the real app frame by frame (a 60fps screen
 recording compared frame to frame — that is how the six single-frame 20–40px jumps were found), plus
@@ -639,6 +654,7 @@ node scripts/settings-render.cjs # settings page shape; expect SETTINGS_OK switc
 node scripts/row-stage.cjs      # row entrance, frame by frame; expect ROW_STAGE_OK first: 0 sliver: 0
 node scripts/send-view.cjs      # viewport on send; expect SEND_VIEW_OK ...
 node scripts/resource-count.cjs # observer/listener counts
+node scripts/version-audit.cjs  # version audit; expect VERSION_OK <current> ... — run before every release
 ```
 
 `client.js` is a single client module (the host loads one entry, so it cannot be split into several
@@ -647,7 +663,7 @@ files); `index.js` is an empty Host half. The stylesheet lives in `§0`; control
 
 After a change, the safest check is a real DSH with a **full quit and restart**. When the plugin is
 installed with `link:` a window reload also re-reads `client.js` from disk (the
-`v1.2.5 module evaluated` line appears again in the console); a copy installed from GitHub or the
+`v1.2.6 module evaluated` line appears again in the console); a copy installed from GitHub or the
 market has to be reinstalled to change version.
 
 ---

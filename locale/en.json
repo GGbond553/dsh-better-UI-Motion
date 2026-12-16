@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "dsh-better-UI&Motion",
-    "description": "A motion layer for DeepSeek Harness: new messages grow in gently and the view follows smoothly while replies stream. Sending, collapsible sections, menus and the model switcher get soft transitions, and the composer is a translucent glass card. Speed, individual motion switches and the glass look, including blur, opacity and saturation, can all be adjusted in Settings, applied instantly and remembered. Reduced motion keeps only the static look, and disabling the plugin restores the stock UI. Please report issues on GitHub."
+    "description": "A motion layer for DeepSeek Harness: new messages grow in gently and the view follows smoothly while replies stream. Sending, collapsible sections, menus and the model switcher get soft transitions, and the composer and your question bubbles are translucent glass cards. Speed, individual motion switches and the glass look, including blur, opacity and saturation, can all be adjusted in Settings, applied instantly and remembered. Reduced motion keeps only the static look, and disabling the plugin restores the stock UI. Please report issues on GitHub."
   }
 }

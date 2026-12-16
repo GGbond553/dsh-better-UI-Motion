@@ -3,6 +3,28 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.2.6] — 2026-12-16
+
+本版给提问内容所属的用户气泡加上完整的玻璃材质，并新增版本号体检脚本，杜绝发布后残留旧版本号。
+
+### 新增：提问气泡的玻璃材质
+
+- **保留气泡本色**：用户提问的 `[data-message-bubble]` 不再被冲成近乎中性的浅色薄片，底色直接来自 DSH 自己的气泡色（浅色主题淡蓝、深色主题深灰蓝），再叠半透明折射渐变，一眼仍认得出是「我问的那条」。
+- **多层光效**：左上角白色高光、沿 135° 斜切的一圈单像素光边（`::before`）、底部偏冷的蓝色内折射与柔和外投影；深浅主题各一套，文字对比度优先。
+- **真实背景模糊**：`backdrop-filter: blur() saturate()` 与输入框、页头共用 `--dsm-blur` / `--dsm-saturate`；新增 `--dsm-bubble-fill`（默认 70%），跟随透明度滑杆：20 → 50%、40 → 70%、80 → 92% 封顶，气泡比输入框略厚以保住长段提问的可读性。
+- **与宿主样式抢得过**：宿主 `.…_bubble` 类也设置的填充、渐变、滤镜与阴影全部以 `!important` 落盘，不受样式注入先后影响。
+- **可关**：设置里关闭「玻璃外观」（原「输入框玻璃外观」/「Composer glass」）时，气泡恢复宿主原样不透明的 `var(--dsw-specific-bubble)`，滤镜、渐变、阴影与光边一起撤掉。
+- 设置页文案与表格同步：玻璃开关改称「玻璃外观 / Glass appearance」，提示写明由输入框、提问气泡与页头共用；简介、locale 描述、`package.json` 描述与仓库描述都补上「提问气泡」。
+
+### 新增：版本号体检脚本 `scripts/version-audit.cjs`
+
+- 以 `package.json` 的 `version` 为唯一真源。扫描所有非历史文件（两版 README、`client.js`、`package.json`、`locale/*.json`、`scripts/*.cjs`、`index.js`、`cordis.patch.yml` 等）里的插件版本号，只允许等于当前版本。
+- 硬性检查：`package.json` 的版本、`client.js` 的 `vX module evaluated` / `vX active (19 controllers)` 两行、两版 README 的预编译包地址与控制台示例、`CHANGELOG.md` 最上面一条版本标题，全部必须是当前版本。
+- `assets/social-preview.png` 重新生成：副标题换成直白版、标签改成「液态玻璃输入框与气泡」，页脚从旧的 `v1.2.2` 更新到 `v1.2.6`；PNG 内嵌 `tEXt Comment` 版本标记，审计脚本会连同尺寸一起核对。（GitHub 仓库的 Social preview 设置无法经 API 修改，需要在 Settings → Social preview 重新上传这张图。）
+- 旧版本号只允许留在 `CHANGELOG.md` 的历史条目里——这是变更日志的本分，也是唯一的例外。
+- 清理了 README 中最后两处与当前版本无关的旧版本字样（「1.1.0 的核心修正」→「核心修正」/「This is the core fix.」）。
+- 发布前跑 `node scripts/version-audit.cjs`（输出 `VERSION_OK …`）；本版 README、安装地址、控制台示例、CHANGELOG 顶层条目、分享卡片与文档中的旧版本引用已全部对齐到 1.2.6。
+
 ## [1.2.5] — 2026-12-15
 
 ### 新增：更丰富的设置页

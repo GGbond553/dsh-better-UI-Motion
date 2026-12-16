@@ -62,6 +62,9 @@ window.__ModuleLoader__.load({
      for the brief before JS runs. */
   --dsm-glass-alpha: 40%;
   --dsm-glass-alpha-dark: 32%;
+  /* User question bubbles: the host bubble hue at a denser fill so the glass
+     stays legible. applySettings overwrites this from the opacity setting. */
+  --dsm-bubble-fill: 70%;
 }
 
 /* ==========================================================================
@@ -278,42 +281,86 @@ body:not([data-ds-dark-theme]) [data-composer-card]::before {
 }
 
 /* ==========================================================================
-   User message glass
+   User message glass — the question bubbles
    ------------------------------------------------------------------------
-   The host marks the user bubble with [data-message-bubble], so the style
-   does not depend on a hashed class. It wears the same translucent surface,
-   blur and rim as the composer card, and the glass switch turns both off
-   together.
+   The host marks the user's question bubble with [data-message-bubble]
+   (dsh-client-ui-primitives UserMessageBubble), so the material never depends
+   on a hashed class. Earlier builds mixed the bubble down to a near-neutral
+   tint that read as plain paper; this one keeps the host's own bubble hue at
+   a slightly denser fill than the composer and layers liquid-glass depth:
+     · tinted translucent body (--dsm-bubble-fill, derived from the opacity
+       setting in applySettings) over a backdrop blur + saturation;
+     · a diagonal specular sheen, a white inner top light and a cool inner
+       refraction shadow;
+     · a 1px light rim (::before) riding the host's own border radius.
+   Declarations the host's ._xxx_bubble class also sets are !important so
+   injected order cannot decide whether the glass exists. The glass switch
+   removes fill, filters, sheen and rim together and restores the stock
+   opaque bubble.
    ========================================================================== */
 [data-message-bubble] {
   position: relative;
-  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) var(--dsm-glass-alpha, 40%), transparent) !important;
-  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.06), transparent 70%);
-  -webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%));
-  backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%));
+  background-color: color-mix(in srgb, var(--dsw-specific-bubble, var(--dsw-static-deepseek-50, rgb(237, 243, 254))) var(--dsm-bubble-fill, 70%), transparent) !important;
+  background-image:
+    radial-gradient(130% 120% at 8% 0%, rgba(255, 255, 255, 0.78) 0%, rgba(255, 255, 255, 0) 54%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.02) 38%, rgba(65, 118, 230, 0.10) 100%) !important;
+  -webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%)) !important;
+  backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%)) !important;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 12px 34px -26px rgba(0, 0, 0, 0.6);
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.42),
+    inset 0 12px 20px -16px rgba(255, 255, 255, 0.9),
+    inset 0 -12px 22px -16px rgba(65, 118, 230, 0.30),
+    0 12px 28px -18px rgba(65, 118, 230, 0.46),
+    0 2px 6px -4px rgba(40, 60, 120, 0.18) !important;
 }
 
 body[data-ds-dark-theme] [data-message-bubble] {
-  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) var(--dsm-glass-alpha-dark, 32%), transparent) !important;
+  background-color: color-mix(in srgb, var(--dsw-specific-bubble, rgb(44, 44, 46)) var(--dsm-bubble-fill, 70%), transparent) !important;
+  background-image:
+    radial-gradient(130% 120% at 8% 0%, rgba(160, 190, 255, 0.22) 0%, rgba(160, 190, 255, 0) 52%),
+    linear-gradient(135deg, rgba(140, 170, 255, 0.20) 0%, rgba(120, 160, 255, 0.03) 42%, rgba(65, 118, 230, 0.16) 100%) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.20),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+    inset 0 12px 24px -18px rgba(170, 200, 255, 0.32),
+    inset 0 -14px 24px -18px rgba(65, 118, 230, 0.42),
+    0 18px 40px -24px rgba(0, 0, 0, 0.78) !important;
 }
 
-/* The same one-pixel rim the composer card draws, on the bubble radius. */
+/* The one-pixel rim the composer card draws, tinted cool where the bubble
+   refracts the light. pointer-events pass straight through to text selection. */
 [data-message-bubble]::before {
   content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
   padding: 1px;
-  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.36), rgba(255, 255, 255, 0.04) 40%, rgba(255, 255, 255, 0.16));
+  background-image: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(255, 255, 255, 0.24) 18%,
+    rgba(65, 118, 230, 0.08) 42%,
+    rgba(255, 255, 255, 0.26) 68%,
+    rgba(255, 255, 255, 0.84) 100%
+  );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
-  opacity: 0.9;
+  opacity: 1;
   pointer-events: none;
+}
+
+body[data-ds-dark-theme] [data-message-bubble]::before {
+  background-image: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.58) 0%,
+    rgba(170, 200, 255, 0.16) 22%,
+    rgba(255, 255, 255, 0.05) 48%,
+    rgba(150, 185, 255, 0.26) 76%,
+    rgba(255, 255, 255, 0.42) 100%
+  );
 }
 
 html[data-dsm-glass='off'] [data-message-bubble] {
@@ -1430,7 +1477,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.5 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.6 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -1679,6 +1726,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       root.style.setProperty('--dsm-glass-alpha', `${clean.alpha}%`)
       root.style.setProperty('--dsm-glass-alpha-dark', `${Math.max(8, Math.round(clean.alpha * 0.8))}%`)
       root.style.setProperty('--dsm-saturate', `${clean.saturate}%`)
+      // Question bubbles keep the host's bubble hue; they sit a little denser than
+      // the composer so glass never costs readability (alpha 20 → 50%, 40 → 70%,
+      // 80 → 92% capped).
+      root.style.setProperty('--dsm-bubble-fill', `${Math.min(92, clean.alpha + 30)}%`)
       root.dataset.dsmMotion = clean.motion
       root.dataset.dsmChat = clean.chat
       root.dataset.dsmFollow = clean.follow
@@ -1692,7 +1743,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     }
 
     const SETTINGS_ATTRS = ['dsmMotion', 'dsmChat', 'dsmFollow', 'dsmDisclosures', 'dsmOverlays', 'dsmModel', 'dsmGlass', 'dsmSheen', 'dsmLazyRows', 'dsmSendScroll']
-    const SETTINGS_VARS = ['--dsm-scale', '--dsm-blur', '--dsm-glass-alpha', '--dsm-glass-alpha-dark', '--dsm-saturate']
+    const SETTINGS_VARS = ['--dsm-scale', '--dsm-blur', '--dsm-glass-alpha', '--dsm-glass-alpha-dark', '--dsm-saturate', '--dsm-bubble-fill']
 
     function installSettings() {
       if (typeof document === 'undefined') return () => {}
@@ -1719,7 +1770,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     const SETTINGS_NS = 'dshBetterUiMotion'
     const SETTINGS_TEXT = {
       zh: {
-        description: '调节动画的快慢与开关，以及输入框玻璃的模糊、透明度和饱和度。只影响本插件，改动即时生效并自动记住。',
+        description: '调节动画的快慢与开关，以及输入框与提问气泡的玻璃材质：模糊、透明度和饱和度。只影响本插件，改动即时生效并自动记住。',
         motion: '动效总开关',
         motionHint: '关闭后全部动画停止，只保留静态外观',
         scale: '动效强度',
@@ -1739,8 +1790,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         overlaysHint: '出现与消失的淡入淡出',
         model: '模型切换器动画',
         modelHint: '标签切换与下拉错峰入场',
-        glass: '输入框玻璃外观',
-        glassHint: '关闭后恢复不透明输入框',
+        glass: '玻璃外观',
+        glassHint: '输入框、提问气泡与页头共用；关闭后恢复不透明',
         lazyRows: '对话行懒渲染（实验）',
         lazyRowsHint: '滚出视口的行只保留占位尺寸，滚回来再渲染',
         sendScroll: '发送时视口',
@@ -1751,7 +1802,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         blur: '玻璃模糊',
         blurHint: '数值越低，下面的内容越清楚',
         alpha: '玻璃透明度',
-        alphaHint: '数值越低，输入框越透',
+        alphaHint: '数值越低，输入框与气泡越透',
         saturate: '玻璃饱和度',
         saturateHint: '数值越高，玻璃后面的颜色越鲜艳',
         sheen: '光边流动',
@@ -1764,7 +1815,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         changed: '已改动 {n} 项，自动保存',
       },
       en: {
-        description: 'Tune motion speed and switches, and the composer glass: blur, opacity and saturation. Only this plugin is affected; changes apply instantly and are remembered.',
+        description: 'Tune motion speed and switches, and the glass material of the composer and your question bubbles: blur, opacity and saturation. Only this plugin is affected; changes apply instantly and are remembered.',
         motion: 'Motion master switch',
         motionHint: 'Off stops every animation and keeps only the static glass look',
         scale: 'Motion scale',
@@ -1784,8 +1835,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         overlaysHint: 'Fade in and out instead of appearing',
         model: 'Model switcher motion',
         modelHint: 'Label swap and staggered dropdown entrance',
-        glass: 'Composer glass',
-        glassHint: 'Off restores an opaque composer',
+        glass: 'Glass appearance',
+        glassHint: 'Shared by the composer, question bubbles and header; off restores opaque surfaces',
         lazyRows: 'Lazy conversation rows (experimental)',
         lazyRowsHint: 'Rows outside the viewport keep a placeholder size and render when scrolled back',
         sendScroll: 'Viewport on send',
@@ -1796,7 +1847,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         blur: 'Glass blur',
         blurHint: 'Lower values reveal more of what is underneath',
         alpha: 'Glass opacity',
-        alphaHint: 'Lower values make the composer more transparent',
+        alphaHint: 'Lower values make the composer and bubbles more transparent',
         saturate: 'Glass saturation',
         saturateHint: 'Higher values make the colours behind the glass more vivid',
         sheen: 'Rim sweep',
@@ -7356,7 +7407,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.5 active (19 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.6 active (19 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only
