@@ -37,6 +37,84 @@ window.__ModuleLoader__.load({
   factory(require) {
     const STYLE_ID = 'dsh-flow-motion-styles'
 
+    /* ------------------------------------------------------------------ *
+     * Real spring tokens (independent implementation, closed-form damped
+     * harmonic oscillator).
+     *
+     * The older "spring" cubic-bezier could only overshoot once and then
+     * jump to its endpoint. A damped spring has a frequency, a decay
+     * envelope and real oscillations. We keep that physics out of the
+     * frame loop: solve it once here, sample the displacement into CSS
+     * `linear()` keys, and let CSS transitions / WAAPI do the playback.
+     *
+     *   m·x'' + c·x' + k·x = 0,   x(0) = 1 (one unit from rest at target)
+     *
+     * `tap` is a quick, nearly settled control response. `pop` is a
+     * lighter-damped accent reserved for confirmations and arriving CTAs.
+     * Both share the same stiffness so they feel like one material.
+     * Browsers without linear() keep the previous cubic-bezier fallback.
+     * ------------------------------------------------------------------ */
+    const SPRING_FALLBACK = 'cubic-bezier(0.34, 1.32, 0.64, 1)'
+
+    function springEasing(stiffness, damping, mass = 1, samples = 48, tolerance = 0.001) {
+      const m = Math.max(1e-6, mass)
+      const k = Math.max(1e-6, stiffness)
+      const c = Math.max(0, damping)
+      const omega = Math.sqrt(k / m)
+      const zeta = c / (2 * Math.sqrt(k * m))
+      let progressAt
+      if (zeta < 0.999999) {
+        const damped = omega * Math.sqrt(1 - zeta * zeta)
+        const decay = zeta * omega
+        progressAt = t => {
+          const displacement = Math.exp(-decay * t)
+            * (Math.cos(damped * t) + (decay / damped) * Math.sin(damped * t))
+          return 1 - displacement
+        }
+      } else if (zeta < 1.000001) {
+        progressAt = t => {
+          const envelope = Math.exp(-omega * t)
+          return 1 - envelope * (1 + omega * t)
+        }
+      } else {
+        const root = Math.sqrt(zeta * zeta - 1)
+        const r1 = -omega * (zeta - root)
+        const r2 = -omega * (zeta + root)
+        const a = r2 / (r2 - r1)
+        const b = -r1 / (r2 - r1)
+        progressAt = t => 1 - (a * Math.exp(r1 * t) + b * Math.exp(r2 * t))
+      }
+      // Underdamped envelope exp(-zeta*omega*t) is below tolerance here.
+      const settleSeconds = -Math.log(Math.max(1e-6, tolerance)) / Math.max(1e-6, zeta * omega)
+      const stops = []
+      for (let i = 0; i <= samples; i += 1) {
+        const progress = i / samples
+        let value = i === 0 ? 0 : i === samples ? 1 : progressAt(progress * settleSeconds)
+        if (Math.abs(value) < 5e-6) value = 0
+        if (Math.abs(value - 1) < 5e-6) value = 1
+        stops.push(`${Number(value.toFixed(5))} ${Number((100 * progress).toFixed(4))}%`)
+      }
+      return {
+        timing: `linear(${stops.join(', ')})`,
+        millis: Math.max(10, Math.round(settleSeconds * 100) * 10),
+        zeta,
+        overshoot: zeta < 1
+          ? Math.exp(-Math.PI * zeta / Math.sqrt(1 - zeta * zeta)) - 1
+          : 0,
+      }
+    }
+
+    const SPRING_TAP = springEasing(420, 32, 1)
+    const SPRING_POP = springEasing(420, 24, 1)
+    const HAS_CSS_SPRING = (() => {
+      try {
+        return typeof globalThis.CSS === 'object'
+          && typeof globalThis.CSS.supports === 'function'
+          && globalThis.CSS.supports('animation-timing-function', 'linear(0, 1)')
+      } catch { return false }
+    })()
+    const springTiming = spring => (HAS_CSS_SPRING ? spring.timing : SPRING_FALLBACK)
+
     const CSS = `
 /* ==========================================================================
    Tokens
@@ -48,12 +126,17 @@ window.__ModuleLoader__.load({
   --dsm-scale: 1;
   --dsm-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --dsm-ease-soft: cubic-bezier(0.32, 0.72, 0, 1);
-  --dsm-ease-spring: cubic-bezier(0.34, 1.32, 0.64, 1);
+  --dsm-ease-spring: ${SPRING_FALLBACK};
+  --dsm-ease-spring-tap: ${SPRING_FALLBACK};
   --dsm-ease-in-out: cubic-bezier(0.76, 0, 0.24, 1);
   --dsm-t-1: calc(130ms * var(--dsm-scale));
   --dsm-t-2: calc(230ms * var(--dsm-scale));
-  --dsm-t-3: calc(340ms * var(--dsm-scale));
-  --dsm-t-4: calc(480ms * var(--dsm-scale));
+  --dsm-t-spring: var(--dsm-t-1);
+  --dsm-t-spring-tap: var(--dsm-t-1);
+  /* Release lands on the tap spring. :active swaps these two to the quick
+     non-overshooting press curve, so contact still feels immediate. */
+  --dsm-press-duration: var(--dsm-t-spring-tap);
+  --dsm-press-ease: var(--dsm-ease-spring-tap);
   --dsm-blur: 8px;
   /* Must match SETTINGS_DEFAULTS.saturate (130). */
   --dsm-saturate: 130%;
@@ -65,6 +148,17 @@ window.__ModuleLoader__.load({
   /* User question bubbles: the host bubble hue at a denser fill so the glass
      stays legible. applySettings overwrites this from the opacity setting. */
   --dsm-bubble-fill: 70%;
+}
+
+/* Real damped-spring tokens, generated once above from the closed-form
+   solution. Older engines keep the cubic-bezier aliases in :root. */
+@supports (animation-timing-function: linear(0, 1)) {
+  :root {
+    --dsm-ease-spring: ${SPRING_POP.timing};
+    --dsm-ease-spring-tap: ${SPRING_TAP.timing};
+    --dsm-t-spring: calc(${SPRING_POP.millis}ms * var(--dsm-scale));
+    --dsm-t-spring-tap: calc(${SPRING_TAP.millis}ms * var(--dsm-scale));
+  }
 }
 
 /* ==========================================================================
@@ -128,10 +222,12 @@ window.__ModuleLoader__.load({
       border-color var(--dsm-t-2) var(--dsm-ease-soft),
       fill var(--dsm-t-2) var(--dsm-ease-soft),
       transform var(--dsm-t-2) var(--dsm-ease-soft),
-      scale var(--dsm-t-1) var(--dsm-ease-spring);
+      scale var(--dsm-press-duration) var(--dsm-press-ease);
   }
 
   [data-chat-call-id] :is(button, summary, [role="button"]):active {
+    --dsm-press-duration: var(--dsm-t-1);
+    --dsm-press-ease: var(--dsm-ease-soft);
     scale: 0.985;
   }
 
@@ -141,10 +237,12 @@ window.__ModuleLoader__.load({
       color var(--dsm-t-1) var(--dsm-ease-soft),
       background-color var(--dsm-t-2) var(--dsm-ease-soft),
       transform var(--dsm-t-2) var(--dsm-ease-soft),
-      scale var(--dsm-t-1) var(--dsm-ease-spring);
+      scale var(--dsm-press-duration) var(--dsm-press-ease);
   }
 
   [data-step-process] > div > button:active {
+    --dsm-press-duration: var(--dsm-t-1);
+    --dsm-press-ease: var(--dsm-ease-soft);
     scale: 0.99;
   }
 
@@ -159,7 +257,7 @@ window.__ModuleLoader__.load({
       background-color var(--dsm-t-2) var(--dsm-ease-soft),
       border-color var(--dsm-t-2) var(--dsm-ease-soft),
       transform var(--dsm-t-2) var(--dsm-ease-soft),
-      scale var(--dsm-t-1) var(--dsm-ease-spring);
+      scale var(--dsm-press-duration) var(--dsm-press-ease);
   }
 
   :is(
@@ -167,6 +265,8 @@ window.__ModuleLoader__.load({
     [data-slot="conversation.chat.flow"],
     [data-slot="conversation.composer.bar"]
   ) :is(button, [role="button"]):active {
+    --dsm-press-duration: var(--dsm-t-1);
+    --dsm-press-ease: var(--dsm-ease-soft);
     scale: 0.982;
   }
 
@@ -771,12 +871,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       background-color var(--dsm-t-1) var(--dsm-ease-soft),
       color var(--dsm-t-1) var(--dsm-ease-soft),
       border-color var(--dsm-t-1) var(--dsm-ease-soft),
-      box-shadow var(--dsm-t-2) var(--dsm-ease-soft),
       opacity var(--dsm-t-1) var(--dsm-ease-soft),
-      scale var(--dsm-t-1) var(--dsm-ease-spring);
+      scale var(--dsm-press-duration) var(--dsm-press-ease);
   }
 
   :where(button, [role="button"]):active {
+    --dsm-press-duration: var(--dsm-t-1);
+    --dsm-press-ease: var(--dsm-ease-soft);
     scale: 0.985;
   }
 
@@ -838,18 +939,19 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     transition:
       background-color var(--dsm-t-1) var(--dsm-ease-soft),
       color var(--dsm-t-1) var(--dsm-ease-soft),
-      box-shadow var(--dsm-t-2) var(--dsm-ease-soft),
-      scale var(--dsm-t-1) var(--dsm-ease-spring);
+      scale var(--dsm-press-duration) var(--dsm-press-ease);
   }
 
   /* The host owns the chip's idle/hover/selected fills; only motion is added. */
 
   [data-dsm-model-trigger]:active {
+    --dsm-press-duration: var(--dsm-t-1);
+    --dsm-press-ease: var(--dsm-ease-soft);
     scale: 0.98;
   }
 
   [data-dsm-model-trigger] > svg:last-child {
-    transition: transform var(--dsm-t-2) var(--dsm-ease-spring);
+    transition: transform var(--dsm-t-spring-tap) var(--dsm-ease-spring-tap);
   }
 
   /* Rows: hover and keyboard highlight cross-fade instead of filling at once. */
@@ -1413,15 +1515,26 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
      * a small ring buffer and mirrored into localStorage, where they survive a
      * reload and can be read from the profile directory.
      *
-     * Temporary: removed once the send path is settled.
+     * Opt-in only: localStorage['dsh-better-ui-motion.debug'] = '1', then
+     * reload. With the flag absent every entry point is inert: no sampler
+     * interval, no ring buffer, no synchronous localStorage write and no
+     * window error listeners are installed on the normal send path.
      */
     const DIAG_KEY = 'dsh-better-ui-motion.diagnostic'
-    const DIAG = { entries: [], timer: 0 }
+    const DIAG_DEBUG_KEY = 'dsh-better-ui-motion.debug'
+    const DIAG = { entries: [], timer: 0, enabled: false }
+    try { DIAG.enabled = localStorage.getItem(DIAG_DEBUG_KEY) === '1' } catch { /* private mode */ }
+    function diagClearTimer() {
+      if (DIAG.timer === 0) return
+      try { window.clearTimeout(DIAG.timer) } catch { /* no window */ }
+      DIAG.timer = 0
+    }
     function diagFlush() {
+      if (!DIAG.enabled) return
       try { localStorage.setItem(DIAG_KEY, JSON.stringify(DIAG.entries)) } catch { /* private mode */ }
     }
     function diagPush(kind, data) {
-      if (typeof window === 'undefined') return
+      if (!DIAG.enabled || typeof window === 'undefined') return
       try {
         DIAG.entries.push([Math.round(performance.now()), kind, data])
         if (DIAG.entries.length > 400) DIAG.entries.splice(0, DIAG.entries.length - 400)
@@ -1437,22 +1550,19 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
     /** Keep the last uncaught error: a dead frame loop leaves no other trace. */
     function installDiagnostics() {
-      if (typeof window === 'undefined') return () => {}
+      if (!DIAG.enabled || typeof window === 'undefined') return () => {}
       // A build marker with the page clock: a fresh load is the only way this
       // is small, which is how a reload proves itself from the outside.
       diagPush('boot', { pn: Math.round(performance.now()), ua: String(navigator.userAgent).slice(-40) })
-      DIAG.timer = 0
       diagFlush()
       // The heartbeat separates "the plugin stopped working" from "the plugin
       // stopped writing". It is opt-in: a write every two seconds is not
       // something an idle app should pay for.
       let beat = 0
       try {
-        if (window.localStorage?.getItem('dsh-better-ui-motion.debug') === '1') {
-          beat = window.setInterval(() => {
-            diagPush('beat', { pn: Math.round(performance.now()) })
-          }, 2000)
-        }
+        beat = window.setInterval(() => {
+          diagPush('beat', { pn: Math.round(performance.now()) })
+        }, 2000)
       } catch { beat = 0 }
       const onError = event => diagPush('error', {
         m: String(event.message ?? ''),
@@ -1466,10 +1576,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       window.addEventListener('unhandledrejection', onReject)
       return () => {
         if (beat !== 0) window.clearInterval(beat)
-        diagPush('dispose', { pn: Math.round(performance.now()) })
-        diagFlush()
         window.removeEventListener('error', onError)
         window.removeEventListener('unhandledrejection', onReject)
+        diagPush('dispose', { pn: Math.round(performance.now()) })
+        diagFlush()
+        // diagPush may have armed the throttle timer above: clear its handle
+        // so an unload never leaves a dangling callback or storage write.
+        diagClearTimer()
       }
     }
 
@@ -1477,7 +1590,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.6 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.7 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -1772,22 +1885,22 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       zh: {
         description: '调节动画的快慢与开关，以及输入框与提问气泡的玻璃材质：模糊、透明度和饱和度。只影响本插件，改动即时生效并自动记住。',
         motion: '动效总开关',
-        motionHint: '关闭后全部动画停止，只保留静态外观',
+        motionHint: '关闭后本层动画停止，只保留静态外观',
         scale: '动效强度',
-        scaleHint: '整体缩放所有时长（0.25×–2×）',
+        scaleHint: '缩放可控动效的时长（0.25×–2×）',
         advanced: '高级控制',
         advancedHint: '按区域、玻璃外观与实验功能分别调整',
         groupMotion: '动效分区',
         groupGlass: '玻璃外观',
         groupExperimental: '实验功能',
         chat: '对话区动效',
-        chatHint: '流式换行沉降、新行滚动揭示、发送文字上移动画',
+        chatHint: '新行生长、发送时间线与会话切换的柔和过渡',
         follow: '输出时平滑跟随',
         followHint: '模型输出时让新内容平滑滑入视野；关闭后恢复 DSH 原有的即时跟随',
         disclosures: '折叠高度动画',
         disclosuresHint: '过程分组、工具行、思考行、上下文注入与整轮折叠',
         overlays: '菜单、对话框与提示动画',
-        overlaysHint: '出现与消失的淡入淡出',
+        overlaysHint: '浮层带方向地入场，退场留一层轻巧残影',
         model: '模型切换器动画',
         modelHint: '标签切换与下拉错峰入场',
         glass: '玻璃外观',
@@ -1806,7 +1919,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         saturate: '玻璃饱和度',
         saturateHint: '数值越高，玻璃后面的颜色越鲜艳',
         sheen: '光边流动',
-        sheenHint: '默认只在输入框获得焦点时流动',
+        sheenHint: '默认只在输入框获得焦点时流动一次',
         sheenFocus: '聚焦时',
         sheenAlways: '常亮',
         sheenOff: '关闭',
@@ -1817,22 +1930,22 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       en: {
         description: 'Tune motion speed and switches, and the glass material of the composer and your question bubbles: blur, opacity and saturation. Only this plugin is affected; changes apply instantly and are remembered.',
         motion: 'Motion master switch',
-        motionHint: 'Off stops every animation and keeps only the static glass look',
+        motionHint: 'Off stops this layer’s animation and keeps only the static look',
         scale: 'Motion scale',
-        scaleHint: 'Scales every duration together (0.25×–2×)',
+        scaleHint: 'Scales controllable token durations; layout-clock timelines stay calibrated (0.25×–2×)',
         advanced: 'Advanced controls',
         advancedHint: 'Tune each motion surface, the glass look and experimental features separately',
         groupMotion: 'Motion surfaces',
         groupGlass: 'Glass appearance',
         groupExperimental: 'Experimental',
         chat: 'Conversation motion',
-        chatHint: 'Streaming settle, new-row reveal and the send text lift',
+        chatHint: 'New rows grow in, the send timeline collapses the composer, and session switches settle softly',
         follow: 'Smooth follow while writing',
         followHint: 'Lets new content glide into view while the model writes; off restores the stock instant follow',
         disclosures: 'Disclosure heights',
         disclosuresHint: 'Process groups, tool rows, reasoning rows, context rows and the whole-turn fold',
         overlays: 'Menus, dialogs and tooltips',
-        overlaysHint: 'Fade in and out instead of appearing',
+        overlaysHint: 'Directional travel/scale on entrance and a light exit ghost instead of a hard snap',
         model: 'Model switcher motion',
         modelHint: 'Label swap and staggered dropdown entrance',
         glass: 'Glass appearance',
@@ -2231,8 +2344,102 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       const inflight = new Set()
       const pending = new Map()
       let frame = 0
+      /** Short-lived viewport anchor for a transcript fold that began at the tail. */
+      let floorPin = null
 
       const reduced = () => reduce !== null && reduce.matches
+
+      /**
+       * Remember whether a transcript disclosure was triggered while its reader
+       * was already parked at the tail.
+       *
+       * The host hides the rows synchronously in the click task; the browser
+       * clamps scrollTop for that collapsed document, then our rAF puts the
+       * rows back with a WAAPI height animation. At the tail that leaves the
+       * viewport one layout behind: the first frame paints the final clamped
+       * position and the following frames pull it back, visibly bouncing.
+       * Only this exact "reader at the tail" case is anchored below; a reader
+       * scrolled into history keeps the host's own scroll anchoring.
+       */
+      function bottomViewport(target) {
+        const scroller = resolveConversationScroller()
+        if (scroller === null || !scroller.contains(target)) return null
+        const floor = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+        return scroller.scrollTop >= floor - 2 ? { scroller } : null
+      }
+
+      function stopFloorPin(token) {
+        const current = token === undefined ? floorPin : token
+        if (current === null || floorPin !== current) return
+        floorPin = null
+        if (current.frame !== 0) {
+          cancelAnimationFrame(current.frame)
+          current.frame = 0
+        }
+        window.removeEventListener('wheel', current.release, true)
+        window.removeEventListener('touchstart', current.release, true)
+        window.removeEventListener('pointerdown', current.release, true)
+        document.removeEventListener('keydown', current.release, true)
+      }
+
+      /**
+       * Follow the shrinking/growing floor while the disclosure WAAPI owns the
+       * layout, then hand the scroller back. Only one rAF, no polling after the
+       * animation; wheel/touch/pointer immediately release the anchor so the
+       * reader always wins. The first write is synchronous in the flush task,
+       * before the browser can paint the clamped intermediate state.
+       */
+      function startFloorPin(viewport, duration) {
+        stopFloorPin()
+        if (viewport === null || !viewport.scroller.isConnected) return
+        const scroller = viewport.scroller
+        const token = { scroller, frame: 0, lastFloor: null, until: performance.now() + duration + 250 }
+        // Keyboard scrolling and assistive scrolling must win too; pointerdown
+        // covers scrollbar drag, wheel/touch cover the other direct inputs.
+        token.release = event => {
+          if (event !== undefined && event.type === 'keydown'
+            && !['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '].includes(event.key)) return
+          stopFloorPin(token)
+        }
+        // Capture on window, not bubble on the scroller: an intermediate glass
+        // scroller or the host may stop propagation before a bubbling wheel /
+        // touch / pointer reaches us. Capture still lets the reader's gesture
+        // run normally; it only releases this short-lived anchor.
+        window.addEventListener('wheel', token.release, { passive: true, capture: true })
+        window.addEventListener('touchstart', token.release, { passive: true, capture: true })
+        window.addEventListener('pointerdown', token.release, { passive: true, capture: true })
+        document.addEventListener('keydown', token.release, true)
+        floorPin = token
+        const pin = () => {
+          if (floorPin !== token || !scroller.isConnected) return
+          const floor = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+          const top = scroller.scrollTop
+          // If something other than our write moved away from the last floor
+          // (an external scroller, a11y action or host takeover), yield at once
+          // instead of tugging the viewport back.
+          if (token.lastFloor !== null
+            && Math.abs(top - token.lastFloor) > 3 && Math.abs(top - floor) > 3) {
+            stopFloorPin(token)
+            return
+          }
+          if (Math.abs(top - floor) > 0.25) {
+            try { scroller.scrollTop = floor } catch { /* detached */ }
+          }
+          token.lastFloor = floor
+        }
+        token.pin = pin
+        pin()
+        const tick = () => {
+          token.frame = 0
+          if (floorPin !== token) return
+          pin()
+          // Primary lifetime is the real accepted WAAPI run; the deadline is
+          // only a failsafe for a lost finish event or a detached target.
+          if (inflight.size > 0 && performance.now() < token.until) token.frame = requestAnimationFrame(tick)
+          else stopFloorPin(token)
+        }
+        token.frame = requestAnimationFrame(tick)
+      }
 
       function cancel(element) {
         const animation = animations.get(element)
@@ -2350,11 +2557,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function applyGroup(item, scale) {
         const { body, group } = item
-        if (!body.isConnected || !group.isConnected) return
+        if (!body.isConnected || !group.isConnected) return 0
         const header = group.querySelector('button[aria-expanded]')
         const openNow = header !== null && header.getAttribute('aria-expanded') === 'true'
         const wasRunning = animations.has(body)
-        if (openNow === item.openBefore) return
+        if (openNow === item.openBefore) return 0
         // Read the live height before cancelling: a running animation holds it.
         const hiddenNow = body.hasAttribute('hidden')
         const visible = hiddenNow ? (wasRunning ? item.before : 0) : body.getBoundingClientRect().height
@@ -2365,28 +2572,31 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           if (body.hasAttribute('hidden')) body.removeAttribute('hidden')
           const scrollTop = scrollTopNow(body)
           const target = openHeight(body)
-          if (target <= 0.5) return
+          if (target <= 0.5) return 0
           setScrollTopNow(body, scrollTop)
-          animateHeight(body, from, target, OPEN_MS * scale, () => { setScrollTopNow(body, scrollTop) })
-          return
+          const duration = OPEN_MS * scale
+          if (animateHeight(body, from, target, duration, () => { setScrollTopNow(body, scrollTop) }) === null) return 0
+          return duration
         }
         const from = wasRunning ? visible : (item.hidden ? 0 : item.before)
         if (from <= 0.5) {
           if (!body.hasAttribute('hidden')) body.setAttribute('hidden', 'until-found')
-          return
+          return 0
         }
         body.removeAttribute('hidden')
-        animateHeight(body, from, 0, CLOSE_MS * scale, () => {
+        const duration = CLOSE_MS * scale
+        if (animateHeight(body, from, 0, duration, () => {
           const now = group.querySelector('button[aria-expanded]')
           if (now === null || now.getAttribute('aria-expanded') !== 'true') {
             body.setAttribute('hidden', 'until-found')
           }
-        })
+        }) === null) return 0
+        return duration
       }
 
       function applyCard(item, scale) {
         const element = item.element
-        if (!element.isConnected) return
+        if (!element.isConnected) return 0
         // Box extras are read before the first write so the animation does not
         // force a style recalc right after clearing the inline height.
         const extras = boxExtras(element)
@@ -2394,8 +2604,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         cancel(element)
         clearInline(element)
         const after = element.getBoundingClientRect().height
-        if (Math.abs(after - item.before) < 1.5) return
-        animateHeight(element, item.before, after, OPEN_MS * scale, undefined, extras)
+        if (Math.abs(after - item.before) < 1.5) return 0
+        const duration = OPEN_MS * scale
+        return animateHeight(element, item.before, after, duration, undefined, extras) === null ? 0 : duration
       }
 
       /**
@@ -2413,9 +2624,40 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         for (const [element, before] of item.rows) {
           if (!element.isConnected) continue
           const hiddenNow = element.hasAttribute('hidden')
-          if (hiddenNow !== before.hidden) {
+          const wasAnimating = animations.has(element)
+          if (hiddenNow !== before.hidden || (wasAnimating && !hiddenNow)) {
             if (hiddenNow) {
               folds.push({ element, before, hiddenNow, extras: before.extras ?? boxExtras(element) })
+              continue
+            }
+            if (wasAnimating && !before.hidden) {
+              // close → open mid-flight. The host sees no hidden flip for a
+              // row we already un-hid for the closing animation, so this used
+              // to fall through to a neighbour-margin tween while the old
+              // closing height stayed in charge. Capture the live animated
+              // rect/margin/opacity, retire the old WAAPI + inline styles,
+              // measure the natural open row, then retarget from that live
+              // state. No snap back to zero/auto and no stranded inline clip.
+              const liveHeight = element.getBoundingClientRect().height
+              const liveStyle = getComputedStyle(element)
+              const liveMargin = Number.parseFloat(liveStyle.marginTop) || 0
+              const liveOpacity = Number.parseFloat(liveStyle.opacity)
+              cancel(element)
+              clearRowInline(element)
+              const height = element.getBoundingClientRect().height
+              if (height <= 0.5) continue
+              const style = getComputedStyle(element)
+              const margin = Number.parseFloat(style.marginTop) || 0
+              const extras = style.boxSizing === 'border-box' ? 0
+                : (Number.parseFloat(style.paddingTop) || 0)
+                  + (Number.parseFloat(style.paddingBottom) || 0)
+                  + (Number.parseFloat(style.borderTopWidth) || 0)
+                  + (Number.parseFloat(style.borderBottomWidth) || 0)
+              folds.push({
+                element, before, hiddenNow, reversal: true, height, margin, extras,
+                fromHeight: liveHeight, fromMargin: liveMargin,
+                fromOpacity: Number.isFinite(liveOpacity) ? liveOpacity : 1,
+              })
               continue
             }
             cancel(element)
@@ -2440,14 +2682,21 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           }
         }
         // Write phase.
-        for (const gap of gaps) animateMargin(gap.element, gap.from, gap.to, OPEN_MS * scale)
+        let duration = 0
+        for (const gap of gaps) {
+          if (animateMargin(gap.element, gap.from, gap.to, OPEN_MS * scale) !== null) {
+            duration = Math.max(duration, OPEN_MS * scale)
+          }
+        }
         for (const change of folds) {
           const { element, before, hiddenNow } = change
+          let animation = null
+          let foldMs = hiddenNow ? CLOSE_MS * scale : OPEN_MS * scale
           if (hiddenNow) {
             cancel(element)
             clearRowInline(element)
             element.removeAttribute('hidden')
-            animateRow(element, before.height, 0, before.margin, 0, CLOSE_MS * scale, 1, 0.3, () => {
+            animation = animateRow(element, before.height, 0, before.margin, 0, CLOSE_MS * scale, 1, 0.3, () => {
               // Re-check the host state before hiding: if the Turn was reopened
               // while this row was shrinking, hiding it here would disagree
               // with the app and leave the row invisible.
@@ -2455,10 +2704,20 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
               if (header !== null && header.getAttribute('aria-expanded') === 'true') return
               element.setAttribute('hidden', 'until-found')
             }, change.extras)
+          } else if (change.reversal) {
+            animation = animateRow(
+              element,
+              change.fromHeight, change.height,
+              change.fromMargin, change.margin,
+              OPEN_MS * scale, change.fromOpacity, 1,
+              undefined, change.extras,
+            )
           } else {
-            animateRow(element, 0, change.height, 0, change.margin, OPEN_MS * scale, 0.2, 1, undefined, change.extras)
+            animation = animateRow(element, 0, change.height, 0, change.margin, OPEN_MS * scale, 0.2, 1, undefined, change.extras)
           }
+          if (animation !== null) duration = Math.max(duration, foldMs)
         }
+        return duration
       }
 
       function flush() {
@@ -2471,11 +2730,15 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const parsed = Number.parseFloat(getComputedStyle(root).getPropertyValue('--dsm-scale'))
         const scale = Number.isFinite(parsed) ? Math.max(0, parsed) : 1
         if (scale === 0) return
+        let pinMs = 0
+        let pinViewport = null
         for (const item of items) {
-          if (item.kind === 'group') applyGroup(item, scale)
-          else if (item.kind === 'turn') applyTurn(item, scale)
-          else applyCard(item, scale)
+          const ms = item.kind === 'group' ? applyGroup(item, scale)
+            : item.kind === 'turn' ? applyTurn(item, scale)
+              : applyCard(item, scale)
+          if (ms > pinMs) { pinMs = ms; pinViewport = item.viewport ?? null }
         }
+        if (pinMs > 0) startFloorPin(pinViewport, pinMs)
       }
 
       function queue(element, item) {
@@ -2613,14 +2876,17 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
                   + (Number.parseFloat(style.borderBottomWidth) || 0),
             })
           }
-          queue(flow, { kind: 'turn', flow, rows })
+          queue(flow, { kind: 'turn', flow, rows, viewport: bottomViewport(target) })
           return
         }
 
         // Tool rows and assistant reasoning own one card-like container.
         const card = target.closest('[data-chat-call-id], [data-variant="think"]')
         if (card !== null) {
-          queue(card, { kind: 'card', element: card, before: card.getBoundingClientRect().height })
+          queue(card, {
+            kind: 'card', element: card, before: card.getBoundingClientRect().height,
+            viewport: bottomViewport(target),
+          })
           return
         }
 
@@ -2629,7 +2895,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const contextRow = target.closest('[data-chat-flow-kind="context"]')
         if (contextRow !== null) {
           const seat = contextRow.querySelector(':scope > [data-slot="conversation.chat.node"]') ?? contextRow
-          queue(seat, { kind: 'card', element: seat, before: seat.getBoundingClientRect().height })
+          queue(seat, {
+            kind: 'card', element: seat, before: seat.getBoundingClientRect().height,
+            viewport: bottomViewport(target),
+          })
           return
         }
 
@@ -2644,10 +2913,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           kind: 'group', body, group, hidden,
           openBefore: header !== null && header.getAttribute('aria-expanded') === 'true',
           before: hidden ? 0 : body.getBoundingClientRect().height,
+          viewport: bottomViewport(target),
         })
       }
 
       function dispose() {
+        stopFloorPin()
         document.removeEventListener('click', onClick, true)
         if (frame !== 0) {
           cancelAnimationFrame(frame)
@@ -2770,8 +3041,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (enteredMenu !== null && !enteredMenu.isConnected) enteredMenu = null
         if (menu === enteredMenu) return
         enteredMenu = menu
-        if (motionOff() || chatOff() || isReduced(reduce)) return
+        // The model switcher is its own feature zone: it follows the master
+        // switch and its own switch, never the transcript zone's setting.
+        if (motionOff() || document.documentElement.dataset.dsmModel === 'off' || isReduced(reduce)) return
         const scale = motionScale()
+        if (!(scale > 0)) return
         menu.style.transformOrigin = 'bottom right'
         menuMotion.enter(menu, { translate: '0 10px', scale: 0.98 }, {
           duration: 230 * scale,
@@ -2791,11 +3065,18 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         }
         const checked = menu.querySelector('[role="menuitemradio"][aria-checked="true"] > span:last-child svg')
         if (checked !== null) {
+          // Scale rides the physical spring; opacity gets a short tween of
+          // its own. Sharing the overshooting curve with opacity would clamp
+          // at 1 and then blink down to 0.989 on the spring's undershoot.
+          menuMotion.play(checked, [{ opacity: 0 }, { opacity: 1 }], {
+            duration: 160 * scale,
+            easing: EASE,
+            fill: 'none',
+          })
           menuMotion.play(checked, [
-            { opacity: 0, scale: 0.35 },
-            { opacity: 1, scale: 1.14, offset: 0.6 },
-            { opacity: 1, scale: 1 },
-          ], { duration: 340 * scale, easing: 'cubic-bezier(0.34, 1.32, 0.64, 1)', fill: 'none' })
+            { scale: 0.35 },
+            { scale: 1 },
+          ], { duration: SPRING_POP.millis * scale, easing: springTiming(SPRING_POP), fill: 'none' })
         }
       }
 
@@ -2835,23 +3116,25 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const text = trigger.textContent ?? ''
         if (text === lastText) return
         lastText = text
-        if (document.documentElement.dataset.dsmModel === 'off') return
+        if (motionOff() || document.documentElement.dataset.dsmModel === 'off') return
         if (reduce !== null && reduce.matches) return
+        const scale = motionScale()
+        if (!(scale > 0)) return
         const parts = [...trigger.querySelectorAll(':scope > span')]
         for (const [index, part] of parts.entries()) {
-          safeAnimate(part, [
+          menuMotion.play(part, [
             { opacity: 0.12, translate: '0 -5px', filter: 'blur(2.5px)' },
             { opacity: 1, translate: '0 0', filter: 'blur(0px)' },
           ], {
-            duration: 260,
-            delay: index * 25,
+            duration: 260 * scale,
+            delay: index * 25 * scale,
             easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
             fill: 'none',
           })
         }
-        safeAnimate(trigger, [{ scale: 0.985 }, { scale: 1 }], {
-          duration: 220,
-          easing: 'cubic-bezier(0.34, 1.32, 0.64, 1)',
+        menuMotion.play(trigger, [{ scale: 0.985 }, { scale: 1 }], {
+          duration: SPRING_TAP.millis * scale,
+          easing: springTiming(SPRING_TAP),
         })
       }
 
@@ -3385,6 +3668,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       const OVERLAY = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], '
         + '[data-menu-popup], [data-dsm-model-menu]'
       const ghosts = new Set()
+      const panelMotion = createMotionEngine()
 
       function visibleOverlays() {
         // Skip our own ghosts: they keep role=menu/dialog for 170ms and a
@@ -3415,10 +3699,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }
 
       function enterPanel(element) {
-        if (element === null || reduce !== null && reduce.matches) return
-        safeAnimate(element,
+        if (element === null || motionOff() || overlaysOff() || (reduce !== null && reduce.matches)) return
+        const scale = motionScale()
+        if (!(scale > 0)) return
+        panelMotion.play(element,
           [{ translate: '10px 0' }, { translate: '0 0' }],
-          { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+          { duration: 220 * scale, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'none' },
         )
       }
 
@@ -3581,6 +3867,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         pending.clear()
         if (panelFrame !== 0) cancelAnimationFrame(panelFrame)
         panelFrame = 0
+        panelMotion.dispose()
         for (const clone of ghosts) clone.remove()
         ghosts.clear()
       }
@@ -3967,7 +4254,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       function stageEnd(element) {
         PERF.trace('stage.end', '')
         const ended = stage.items.get(element)
-        if (ended !== undefined) diagPush('stage.end', { t: Math.round(ended.total), r: Math.round(ended.revealed) })
+        if (ended !== undefined && DIAG.enabled) diagPush('stage.end', { t: Math.round(ended.total), r: Math.round(ended.revealed) })
         stage.items.delete(element)
         // The gap was released at its natural value before this point; the
         // inline copy goes so the host's own rule owns it again. Dropped while
@@ -4090,6 +4377,23 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // value did not change, so a frame that cannot move the box by a whole
         // pixel costs one string compare and no layout.
         const stepDt = dt
+        // Read pass: take every due height measurement BEFORE the first style
+        // write below. With two dirty rows (a released held row plus the new
+        // tail) the old in-loop measurement read the second row after writing
+        // the first, forcing a second full layout in the same frame. The
+        // schedule, 80ms budget and clamped scrollHeight read are unchanged;
+        // only their order is now reads-then-writes.
+        let measured = null
+        for (const [element, item] of stage.items) {
+          if (!element.isConnected) continue
+          if (item.phase !== 'grow' && item.phase !== 'hold') continue
+          if (!stage.dirty.has(element) || now - item.measuredAt < 80) continue
+          stage.dirty.delete(element)
+          item.measuredAt = now
+          PERF.read('stage:measure')
+          if (measured === null) measured = new Map()
+          measured.set(element, element.scrollHeight)
+        }
         for (const [element, item] of stage.items) {
           if (!element.isConnected) {
             stageEnd(element)
@@ -4101,16 +4405,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             // 80ms. Reading layout every frame was the single most expensive
             // thing in the sampler: one scrollHeight read forces a full layout
             // of the transcript (~1ms here, 30ms on a long one).
-            if (stage.dirty.has(element) && now - item.measuredAt >= 80) {
-              stage.dirty.delete(element)
-              item.measuredAt = now
+            if (measured !== null && measured.has(element)) {
               // Same reasoning as the text blocks: read the content height
               // through the clamp instead of lifting it. A lifted clamp briefly
               // makes the transcript taller than what is on screen, and anything
               // reading the floor in that window scrolls up before the clamp is
               // restored.
-              PERF.read('stage:measure')
-              const natural = element.scrollHeight
+              const natural = measured.get(element)
               if (natural > 0 && natural > item.revealed) item.total = natural
             } else if (stage.dirty.has(element)) {
               // Too soon to re-measure. Keep the pass alive: a held row has no
@@ -4244,7 +4545,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           // exactly like "the row froze showing its top edge and every later
           // animation stopped". Release the clamps instead of holding them, and
           // keep the reason where it can be read afterwards.
-          diagPush('stage.threw', {
+          if (DIAG.enabled) diagPush('stage.threw', {
             m: String((error && error.message) || error),
             s: String((error && error.stack) || '').slice(0, 600),
             items: stage.items.size,
@@ -4420,42 +4721,45 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             const now = performance.now()
             if (now - lastSkipDiag >= 500) {
               lastSkipDiag = now
-              diagPush('batch.skip', { c: candidates.length, claimed: claimed ? 1 : 0, tail: tailNow.size })
+              if (DIAG.enabled) diagPush('batch.skip', { c: candidates.length, claimed: claimed ? 1 : 0, tail: tailNow.size })
             }
             return
           }
         }
         const ready = []
-        const why = []
+        // Reason strings are only useful to the opt-in field recorder. Keep
+        // them off the normal streaming path instead of allocating a label
+        // and a reason entry for every DOM mutation.
+        const why = DIAG.enabled ? [] : null
         for (const element of candidates) {
-          const label = (element.getAttribute('data-chat-flow-kind') || element.tagName).slice(0, 12)
-          if (stage.items.has(element) || element.hasAttribute(STAGED)) { why.push(label + ':staged'); continue }
-          if (!element.isConnected) { why.push(label + ':gone'); continue }
-          if (!inTranscript(element)) { why.push(label + ':outside'); PERF.trace('stage.skip', 'not transcript'); continue }
-          if (element.hasAttribute('data-dsm-first-token')) { why.push(label + ':token'); continue }
-          if (element.hasAttribute('data-dsm-send-spacer')) { why.push(label + ':spacer'); continue }
+          const label = why === null ? '' : (element.getAttribute('data-chat-flow-kind') || element.tagName).slice(0, 12)
+          if (stage.items.has(element) || element.hasAttribute(STAGED)) { why?.push(label + ':staged'); continue }
+          if (!element.isConnected) { why?.push(label + ':gone'); continue }
+          if (!inTranscript(element)) { why?.push(label + ':outside'); PERF.trace('stage.skip', 'not transcript'); continue }
+          if (element.hasAttribute('data-dsm-first-token')) { why?.push(label + ':token'); continue }
+          if (element.hasAttribute('data-dsm-send-spacer')) { why?.push(label + ':spacer'); continue }
           // The host's own fold batch owns this row's height inline; a second
           // clamp on it would fight the transition and strand its cleanup.
-          if (element.hasAttribute('data-chat-motion')) { why.push(label + ':hostfold'); PERF.trace('stage.skip', 'host fold'); continue }
+          if (element.hasAttribute('data-chat-motion')) { why?.push(label + ':hostfold'); PERF.trace('stage.skip', 'host fold'); continue }
           // An element inside one already playing would be clipped twice.
-          if (element.parentElement !== null && element.parentElement.closest(`[${STAGED}]`) !== null) { why.push(label + ':inner'); continue }
+          if (element.parentElement !== null && element.parentElement.closest(`[${STAGED}]`) !== null) { why?.push(label + ':inner'); continue }
           // A node inside a row is content, not a row. Clamping it shrinks the
           // parent row and then grows it back — the jitter seen when an answer
           // is appended. Rows and top-level cards play; text blocks inside a
           // row belong to the paragraph reveal.
           if (!element.hasAttribute('data-chat-flow-kind')
             && element.closest('[data-chat-flow-kind]') !== null) {
-            why.push(label + ':inrow')
+            why?.push(label + ':inrow')
             PERF.trace('stage.skip', 'inside a row')
             continue
           }
           ready.push(element)
-          why.push(label + ':ok')
+          why?.push(label + ':ok')
         }
         // A skipped delivery can repeat hundreds of times a second while the
         // host re-renders; the log is a ring buffer, and flooding it evicts the
         // send timeline this exists for.
-        diagPush('batch', { c: candidates.length, r: ready.length, why: why.slice(0, 8) })
+        if (why !== null) diagPush('batch', { c: candidates.length, r: ready.length, why: why.slice(0, 8) })
         if (ready.length === 0) return
         // Read pass: no writes between these, so only the first read can force
         // a layout.
@@ -4494,7 +4798,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function beginStage(element, total, gap) {
         PERF.trace('stage.begin', `${element.getAttribute('data-chat-flow-kind') || element.tagName.toLowerCase()} ${total.toFixed(0)}px`)
-        diagPush('stage.begin', {
+        if (DIAG.enabled) diagPush('stage.begin', {
           k: element.getAttribute('data-chat-flow-kind') || element.tagName.toLowerCase(),
           t: Math.round(total),
           g: Math.round(gap),
@@ -5079,7 +5383,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           // The viewport claim goes first: it has to shadow the property the
           // host is about to assign, and that commit can land in the same
           // microtask checkpoint as this one.
-          diagStartSend()
+          if (DIAG.enabled) diagStartSend()
           beginSendView()
           beginBridge()
           // The composer now eases from its pinned pre-send height down to the
@@ -5356,7 +5660,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (!(target instanceof Element)) return
         const panel = card()
         if (event.key === 'Enter') {
-          diagPush('enter', {
+          if (DIAG.enabled) diagPush('enter', {
             p: panel === null ? 0 : 1,
             c: panel !== null && panel.contains(target) ? 1 : 0,
             s: event.shiftKey ? 1 : 0,
@@ -5439,6 +5743,20 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        * ------------------------------------------------------------------ */
       const GLIDE_TAU = 90
       /**
+       * Critically damped second-order follower, solved in closed form.
+       *
+       * First-order exponential decay (`offset *= exp(-dt/tau)`) starts at
+       * its fastest visual speed on the event frame and then only brakes.
+       * Real content easing in has a soft start, a brief fast middle and a
+       * long quiet landing. A critically damped spring with omega = 2/tau
+       * has exactly the same area (same mean lag as the old follower) but
+       * zero initial velocity and no overshoot. Between host scroll steps we
+       * integrate analytically from the current offset AND velocity, so a
+       * new step stacks with continuous motion instead of resetting it.
+       * No extra frame loop, no layout reads and no audio/physics library.
+       */
+      const GLIDE_OMEGA = 2000 / GLIDE_TAU
+      /**
        * How long after a growth write a scroll delta still counts as ours.
        *
        * The stage writes every ~32ms, so this swallows the host's follow of our
@@ -5451,6 +5769,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let glideMode = 'style'
       let glideScroller = null
       let glideOffset = 0
+      /** d(offset)/dt in px/s; negative while the lag is being recovered. */
+      let glideVelocity = 0
+      /** Last whole-pixel offset actually written to the DOM. */
+      let glidePx = 0
       let glideFrame = 0
       let glideLast = 0
       let glideTop = 0
@@ -5472,6 +5794,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const px = glideOffset < 0.5 ? 0 : Math.round(glideOffset)
         if (px === 0) {
           glideOffset = 0
+          glideVelocity = 0
+          if (glidePx === 0) return
+          glidePx = 0
           if (glideMode === 'style') {
             if (glideBox !== null) glideBox.style.removeProperty('translate')
           } else {
@@ -5479,6 +5804,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           }
           return
         }
+        // The analytic follower changes smoothly at high refresh rates, so
+        // consecutive frames can round to the same whole pixel. Do not
+        // invalidate style for a value the compositor already has.
+        if (px === glidePx) return
+        glidePx = px
         if (glideMode === 'style') {
           if (glideBox !== null) glideBox.style.translate = `0 ${px}px`
         } else {
@@ -5494,6 +5824,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       function resetGlide() {
         stopGlideFrame()
         glideOffset = 0
+        glideVelocity = 0
         applyGlide()
       }
 
@@ -5502,8 +5833,16 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (!glideLive()) { resetGlide(); return }
         const dt = glideLast === 0 ? 16 : Math.min(64, Math.max(1, now - glideLast))
         glideLast = now
-        glideOffset *= Math.exp(-dt / GLIDE_TAU)
-        if (glideOffset < 0.6) { resetGlide(); return }
+        // x(t) = (x0 + (v0 + omega*x0)t) * exp(-omega*t)
+        // v(t) = (v0 - omega*(v0 + omega*x0)t) * exp(-omega*t)
+        const seconds = dt / 1000
+        const x0 = glideOffset
+        const v0 = glideVelocity
+        const momentum = v0 + GLIDE_OMEGA * x0
+        const envelope = Math.exp(-GLIDE_OMEGA * seconds)
+        glideOffset = (x0 + momentum * seconds) * envelope
+        glideVelocity = (v0 - GLIDE_OMEGA * momentum * seconds) * envelope
+        if (!(glideOffset >= 0.6)) { resetGlide(); return }
         applyGlide()
         glideFrame = requestAnimationFrame(glideStep)
       }
@@ -5609,6 +5948,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         }
         glideTop = scrollTopNow(scroller)
         glideOffset = 0
+        glideVelocity = 0
+        glidePx = 0
         glideUserUntil = 0
         glidePointer = false
         scroller.addEventListener('scroll', onGlideScroll, { passive: true })
@@ -5637,6 +5978,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         }
         if (glideBox !== null && glideBox !== glideFlow) glideBox.style.removeProperty('translate')
         if (glideFlow !== null) glideFlow.style.removeProperty('translate')
+        glidePx = 0
         glideFlow = null
         glideBox = null
         glideMode = 'style'
@@ -5795,7 +6137,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       /** Sample one send for 1.4s: the whole reveal happens inside that. */
       function diagStartSend() {
-        if (typeof window === 'undefined') return
+        if (!DIAG.enabled || typeof window === 'undefined') return
         if (diagTimer !== 0) { clearInterval(diagTimer); diagTimer = 0 }
         const started = performance.now()
         diagSample('send.gesture')
@@ -6365,10 +6707,17 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (button.dataset.dsmCta === label) return
         button.dataset.dsmCta = label
         if (off() || !hasAnimate()) return
-        safeAnimate(button,
-          [{ opacity: 0, scale: 0.92 }, { opacity: 1, scale: 1 }],
-          { duration: 190, easing: 'cubic-bezier(0.34, 1.32, 0.64, 1)' },
-        )
+        const scale = motionScale()
+        if (!(scale > 0)) return
+        // A new send control gets the same damped accent as the model
+        // checkmark: it overshoots once, then settles instead of stopping
+        // abruptly at the end of a cubic-bezier.
+        rowMotion.play(button, [{ opacity: 0 }, { opacity: 1 }], {
+          duration: 150 * scale, easing: EASE, fill: 'none',
+        })
+        rowMotion.play(button, [{ scale: 0.92 }, { scale: 1 }], {
+          duration: SPRING_POP.millis * scale, easing: springTiming(SPRING_POP), fill: 'none',
+        })
       }
 
       function bindButtons() {
@@ -6532,6 +6881,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         }
         delete document.documentElement.dataset.dsmSendHold
         document.querySelectorAll('[data-dsm-send-overlay]').forEach(node => node.remove())
+        // Dataset markers are DOM too: drop the per-button and per-card
+        // bookkeeping this controller wrote so an uninstalled layer leaves
+        // the host's elements exactly as it found them.
+        document.querySelectorAll('[data-dsm-cta]').forEach(node => { delete node.dataset.dsmCta })
+        document.querySelectorAll('[data-dsm-draft-scrolls]').forEach(node => node.removeAttribute('data-dsm-draft-scrolls'))
         const editor = document.querySelector('[data-composer-card] [contenteditable="true"]')
         if (editor !== null) editor.style.removeProperty('visibility')
       }
@@ -6569,6 +6923,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       if (typeof document === 'undefined' || typeof MutationObserver !== 'function') {
         return () => {}
       }
+      const reduce = reducedMotionQuery()
       /** How long the bubble gets to itself before the status row lands. */
       const AFTER_BUBBLE_MS = 160
       /** A claim whose bubble never arrives (a send that failed) is dropped. */
@@ -6773,7 +7128,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        */
       function openRow(element) {
         const scale = motionScale()
-        if (motionOff() || !(scale > 0) || !hasAnimate()) return
+        // The status row still appears as a static hint when motion is
+        // reduced or the chat zone is off; only its 180ms height opening is
+        // skipped. It must never be the one animation left running.
+        if (motionOff() || chatOff() || isReduced(reduce) || !(scale > 0) || !hasAnimate()) return
         const height = element.getBoundingClientRect().height
         if (!(height > 1)) return
         const gap = Number.parseFloat(getComputedStyle(element).marginTop) || 0
@@ -7407,7 +7765,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.6 active (19 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.7 active (19 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only

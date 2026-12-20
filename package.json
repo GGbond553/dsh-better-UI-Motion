@@ -1,6 +1,6 @@
 {
   "name": "dsh-better-ui-motion",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "type": "module",
   "description": "Motion-first UI layer for DeepSeek Harness: gentle animations for message rows, streaming replies, sending, collapsible sections, menus and controls, plus translucent glass on the composer and your question bubbles.",
   "license": "MIT",
@@ -58,6 +58,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
+    "assets/market/*.png",
     "README.md",
     "README.en.md",
     "CHANGELOG.md"

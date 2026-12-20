@@ -35,6 +35,18 @@
 > 本项目**主打动效**。玻璃输入框、提问气泡、光边这些材质是随动效一起给出的外观，
 > 不是项目的卖点；真正花时间打磨的是下面这一整套运动逻辑。
 
+## 实机截图
+
+以下均为真实隔离的 DSH Web（0.3.0-rc.4）加载本插件后的 **1600×1000 原始 PNG 截图**，不是手绘示意或页面重绘。截图组与推广视频相互独立；更多主题、菜单与设置页见 [插件市场静态图包](assets/market/README.md)。
+
+| 深色 · 已完成对话里的提问玻璃与操作行 | 浅色 · 流式回答后的淡蓝提问气泡与列表排版 |
+|---|---|
+| <img src="assets/market/03-conversation-dark-complete.png" alt="深色主题下真实 DSH Web 对话：已完成回答与提问气泡玻璃"> | <img src="assets/market/06-conversation-light-complete.png" alt="浅色主题下真实 DSH Web 对话：已完成列表回答与玻璃提问气泡"> |
+| **动效设置 · 按分区开关与玻璃参数** | **真实模型菜单 · 选中项与嵌套列表** |
+| <img src="assets/market/10-plugin-settings-advanced-dark.png" alt="DSH 设置中的动效&UI高级控制：动效分区、平滑跟随、折叠、菜单、模型与玻璃外观开关"> | <img src="assets/market/07-model-menu-root-dark.png" alt="真实 DSH Web 的模型选择器根菜单，显示模型、推理等级与智能体团队协作入口"> |
+
+静态截图只记录某个真实瞬间；生长、阻尼跟随、弹簧回弹本身需要运行插件或观看实录才能看到。
+
 ## 30 秒版：它在修什么
 
 如果下面任意一条让你点头，这个插件就是给你的：
@@ -56,6 +68,7 @@
 
 ## 目录
 
+- [实机截图](#实机截图)
 - [30 秒版：它在修什么](#30-秒版它在修什么)
 - [先看效果：它到底动了什么](#先看效果它到底动了什么)
 - [动效详解（核心）](#动效详解核心)
@@ -90,15 +103,17 @@
 | 切换会话 | 整个对话区 240ms 上浮（只动 translate，不做整树淡入） |
 | 切回正在输出的对话 | 识别当前回合，认领尾部行并继续跟随/生长，不重播历史 |
 
-动效的完整参数在下一节；所有时长都可以用一个设置项整体缩放，
-系统开启「减少动态效果」时只保留静态外观。
+动效的完整参数在下一节。**CSS / WAAPI 令牌驱动的动效随「动效强度」缩放；行舞台、发送桥、
+输出跟随等由宿主布局时钟驱动的主时间线保持标定值**，这是 v1.2.7 起明确的边界。
+系统开启「减少动态效果」时只保留静态外观，不再启动装饰性动画或高度展开。
 
 ---
 
 ## 动效详解（核心）
 
 下面按界面顺序列出**当前版本真实实现**的每一项动效，包含触发条件、时长与曲线。
-所有时长都乘以 `--dsm-scale`（设置里的「动效强度」，0.25–2），设为 0 即整层关闭。
+令牌时长乘以 `--dsm-scale`（设置里的「动效强度」，0.25–2）；行高生长、发送桥与跟随等
+布局时钟单独标定，详见各项说明与 §12。
 
 ### 1. 对话行的「生长曲线」——本项目的签名动效
 
@@ -275,12 +290,51 @@
 | 菜单退场克隆 | 150ms | `ease-out` |
 | 模型标签切换 | 260ms（错峰 25ms） | `ease-out` |
 | 模型下拉 / 行错峰 / 勾选 | 230ms / 18ms / 340ms | `ease-out` / `ease-spring` |
-| 视口平滑跟随 | 约 250ms 收敛 | 90ms 时间常数，回合内持续 |
+| 视口平滑跟随 | 约 250ms 收敛 | 临界阻尼二阶跟随，ω=22.22 rad/s（等价平均滞后 τ=90ms），回合内持续 |
 | 尾部行持续生长 | 660ms 校准 | 保持 max-height 钳制到回合结束 |
 | 回到底部 | 420ms | easeInOutCubic |
 | 会话切换 | 240ms | `ease-out`（仅 translate，合成层） |
 | todo / dock 面板 | 330ms | `ease-out` |
 | 等待输出呼吸 | 1400ms 循环 | `ease-in-out` |
+
+### 12. v1.2.7 · 更真的手感，更顺的跟随，更轻的诊断
+
+这一版把「动效即材质、物理而非装饰」的手感追求落到插件自己的单文件引擎里：只做适合聊天界面的
+克制运动，不引入 WebGL / Canvas 展台，也不把物理做成喧宾夺主的弹跳。下面每项都是本插件真实运行、
+可量化或用成片帧复核的实现。
+
+- **真实阻尼弹簧，不是更夸张的回弹**：在模块求值时闭式求解二阶阻尼谐振子
+  `m·x″ + c·x′ + k·x = 0`，把位移采样成 CSS `linear()`，由浏览器合成/过渡播放，不增加逐帧 JS。
+  两个令牌共用刚度 420：`--dsm-ease-spring-tap`（阻尼 32，ζ≈0.781，过冲约 1.97%，430ms）
+  用于松开控件；`--dsm-ease-spring`（阻尼 24，ζ≈0.586，进度过冲约 10.34%，峰值约 189ms，
+  580ms）只用于模型勾选图标与到达的发送按钮。选中勾实际 `scale` 从 0.35 出发，峰值约 1.067；
+  发送按钮从 0.92 出发，峰值约 1.008，幅度克制。透明度用独立短补间，不与过冲曲线共用，
+  避免回摆时微闪。不支持 `linear()` 时退回原 `cubic-bezier` 与轻量时长。
+- **按下跟手，松开回弹**：控件 `:active` 用 130ms 无过冲 `ease-soft`；松手后才走 `tap` 弹簧。
+  直接操作不背弹簧的粘滞，余韵留在离开手指以后。真实弹簧只写 `scale` / `transform`。
+- **输出跟随改为临界阻尼二阶跟随器**：原先 `offset *= exp(-dt/τ)` 一阶衰减在宿主每次下跳时
+  瞬时达到峰速再刹车；现在用解析解 `x(t)=(x₀+(v₀+ωx₀)t)e^(−ωt)` 同时推进位移和速度，
+  `ω=2/τ=22.22 rad/s` 与旧 τ=90ms 保持相同平均滞后、从零速度起步、无过冲。每次新下跳
+  累加位移但保留速度，所以连续输出是同一段连贯运动；滚轮/触摸/拖动/指针/大跳/回合结束
+  同时清位移与速度。仍然只写 flow 的视觉 `translate`，不改真实 `scrollTop`、不读布局、
+  不新增 rAF；吸附尾段同一整像素不重复写样式。**数值收益来自独立合成模型，不是手机真机 FPS 承诺。**
+- **诊断默认零成本**：发送路径的 100ms 现场采样、批次原因字符串、环形缓冲、同步写盘和
+  window 错误监听全部 opt-in。默认发送不启动它们，`smoke-apply` 的进程尾也不再等 1.2s
+  孤儿定时器。现场排障时在隔离环境执行
+  `localStorage.setItem('dsh-better-ui-motion.debug','1')` 后重载；用 `__dsmPerf.enable()` 做耗时采样
+  仍是另一套独立开关。
+- **测量先读后写**：`stageTick` 把所有到期脏行的 `scrollHeight` 读集中到写循环之前，多行同时
+  变脏也不会写一行再读下一行。80ms 测量节流、整像素写入、最大高度钳制与 hold 停 rAF 不变。
+- **更守边界**：模型菜单只跟总开关/模型分区，不再被对话区开关误关；标签切换、发送按钮、
+  右侧面板与等待提示开行尊重总开关/减少动态并归引擎释放；卸载清掉数据集标记；
+  通用控件过渡不再替所有按钮插值 `box-shadow`，颜色与按压缩放不受影响。
+- **收起不再弹一下**：宿主在点击任务里同步隐藏折叠行，会把尾部 `scrollTop` 先钳到折叠后的
+  floor；插件下一 rAF 才恢复行高启动 WAAPI。现在点击捕获先记下读者是否在尾部，真正启动
+  折叠动画后在同帧把视口重锚到实时 floor，并只在这段 WAAPI 存续时逐帧跟住底部：底部内容
+  稳稳不动，标题行随内容收起单调落定，不再「先掉下去再弹回」。只在原本位于尾部时生效；
+  滚轮、触摸、拖拽、键盘翻页或任何外部滚动都会立即释放；动画结束、取消、卸载也全部清理。
+  同时修好收起途中立刻再点重开的反向交接：从当前可见高度/间距/透明度连续回到自然展开态，
+  不再残留旧的内联裁剪或末帧跳一下。
 
 ---
 
@@ -288,9 +342,9 @@
 
 动效谁都能加，难的是**不抖、不卡、不抢**。这个插件为此守了这些规矩：
 
-1. **布局读写严格分离。** 一批里先把所有要测的元素读完，再统一写；生长阶段
-   每 32ms 才写一次高度，重新测量有 80ms 节流。一次发送曾经会排 160 个候选、
-   单帧 40ms，现在是「一批最多一次布局」。
+1. **布局读写严格分离。** 一批里先把所有要测的元素读完，再统一写；生长阶段逐帧推进，
+   只有整像素变化才写高度，重新测量有 80ms 节流，v1.2.7 起全部到期测量也集中在写之前。
+   一次发送曾经会排 160 个候选、单帧 40ms，现在准入批最多一次布局，逐帧写入用整像素去重。
 2. **不制造新的布局。** 行入场只写 `max-height`，裁剪用 `mask-image`；不写
    `height`、不用 `overflow`，所以子元素的外边距、粘性定位和宿主完全一致。
    发送时间线里也不再有任何「每帧读矩形」的循环：草稿克隆、卡片收缩、桥接占位
@@ -322,7 +376,7 @@
 打开 **插件 → 添加插件**，把这一行粘进「包名或地址」：
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.6/dsh-better-ui-motion-1.2.6.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.7/dsh-better-ui-motion-1.2.7.tgz
 ```
 
 它只下载 140 KB 的预编译包，不克隆仓库。粘仓库地址
@@ -332,8 +386,8 @@ https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.6/dsh-b
 安装后**完全退出 DSH 再启动**（不是刷新页面）。首次启动会在控制台看到：
 
 ```
-[dsh-better-ui-motion] v1.2.6 module evaluated
-[dsh-better-ui-motion] v1.2.6 active (19 controllers)
+[dsh-better-ui-motion] v1.2.7 module evaluated
+[dsh-better-ui-motion] v1.2.7 active (19 controllers)
 ```
 
 ### 方式二：插件市场
@@ -348,13 +402,13 @@ https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.6/dsh-b
 ### 方式三：命令行（仅 cmd / PowerShell）
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.6/dsh-better-ui-motion-1.2.6.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.7/dsh-better-ui-motion-1.2.7.tgz
 ```
 
 Git Bash、MSYS 这类终端不按 `PATHEXT` 找无扩展名的 `dsh`，命令名要带扩展名：
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.6/dsh-better-ui-motion-1.2.6.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.7/dsh-better-ui-motion-1.2.7.tgz
 ```
 
 四个会让它「看起来是坏的」的地方：
@@ -393,7 +447,7 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
 | 设置项 | 默认 | 范围 | 作用 |
 |---|---|---|---|
 | 动效总开关 | 开 | 开 / 关 | 关闭后所有动画停止，只保留静态外观 |
-| 动效强度 | 1× | 0.25–2（步进 0.05） | 整体缩放所有时长 |
+| 动效强度 | 1× | 0.25–2（步进 0.05） | 缩放可控的 CSS/WAAPI 令牌时长；布局时钟主时间线保持标定 |
 | 发送时视口 | 平滑滑到底部 | 平滑 / 保持 / 直接 | 停在对话流上方发送时，视口怎么处理（见下） |
 | 对话区动效 | 开 | 开 / 关 | 行入场、发送时间线、会话切换 |
 | 输出时平滑跟随 | 开 | 开 / 关 | 模型输出时让新内容平滑滑入视野；关闭后恢复 DSH 自带的即时跟随（依赖「对话区动效」） |
@@ -460,9 +514,9 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
 
 ## 性能
 
-- 插件自身回调在实测中 **≤0.3ms**；行舞台一个完整轮的批处理约 2.6–6.8ms。
-- 平滑跟随只在活跃回合运行：一个 rAF 写入、90ms 时间常数，不读布局；
-  同一帧多次滚动只写一次；回合结束即停止并还原宿主滚动。
+- 历史实测中插件自身回调 **≤0.3ms**；行舞台一个完整轮的批处理约 2.6–6.8ms。这是 v1.2.7 之前的开发者测量基线，本版另以结构性回归和真实 Web 录制验证，不把旧数字冒充升级后的手机帧率。
+- 平滑跟随只在活跃回合运行：一个 rAF 写入、解析临界阻尼（ω=22.22 rad/s，等价平均滞后时间常数 90ms），不读布局；位移与速度连续推进，整像素去重后同一像素最多写一次；回合结束即停止并同时清零位移、速度，还原宿主滚动。
+- **默认发送零诊断成本**：不启动 100ms 采样 interval、不分配批次诊断数组、不同步写 `localStorage`；仅当显式打开调试标记才收集。`stageTick` 的到期高度测量先统一读完，再进入写入循环。
 - 浮层入场只做位移/缩放，不在玻璃祖先上做 opacity；退场克隆有 600 节点 /
   媒体 / 玻璃上限；宿主已有动画时让位，同一张浮层 500ms 内不重播。
 - 长对话里真正的大头是浏览器整页布局与 React 重渲染（70–200ms 长帧），
@@ -471,9 +525,10 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
    动画（原来是每帧读两个矩形，280ms 内每帧两次强制布局）；卡片高度观察器
    直接用 `ResizeObserver` 自带的记录，不再额外读一次盒子；收缩期间滚动事件
    不再重算「是否在底部」；桥接占位与卡片同一个时钟，不再由观察器逐帧写高度。
-- 内置采样器默认关闭。需要时在控制台执行 `__dsmPerf.enable()`，发一条消息，
+- 内置耗时采样器默认关闭。需要时在控制台执行 `__dsmPerf.enable()`，发一条消息，
   看控制台输出的耗时表、布局读取次数、长帧归因和决策轨迹；
   `__dsmPerf.flush()` 手动打印，`__dsmPerf.disable()` 关闭。
+- 现场决策轨迹（`dsh-better-ui-motion.diagnostic`）是另一套独立调试工具，默认也关闭：需要时在隔离/调试环境执行 `localStorage.setItem('dsh-better-ui-motion.debug','1')` 后重载，用完移除该键。不要在真实私人会话里长期开启采集。
 
 ---
 
@@ -483,7 +538,7 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
   `aria-*` 契约定位元素，不依赖哈希类名。
 - 宿主升级后如果某个结构改名，对应动效会**自动降级为无动画**，不会报错，
   也不会破坏布局。
-- **声明支持 `0.3.0-rc.1` 与 `0.3.0-rc.2`**：`package.json` 的 `engines.dsh` 是
+- **声明支持 `0.3.0-rc.1` 与 `0.3.0-rc.2`，v1.2.7 另在本机 `0.3.0-rc.4` 的隔离真实 Web 实例核验**：`package.json` 的 `engines.dsh` 是
   `^0.3.0-rc.1`。按 SemVer 的预发布匹配规则，它接受 `0.3.0-rc.1`、`0.3.0-rc.2`、
   `0.3.0` 正式版以及之后的 `0.3.x` 补丁，不跨到 `0.4`。宿主按这个范围校验，
   范围外以 `incompatible-version` 拒绝加载。
@@ -569,7 +624,7 @@ DSH **0.3.0-rc.1 与 0.3.0-rc.2**，声明为 `engines.dsh: "^0.3.0-rc.1"`（同
 按顺序排查：① Windows/macOS 开了「减少动态效果」（插件会整体降级为静态外观）；
 ② 设置里「动效总开关」或某个分区开关被关；③ 宿主刚升级、锚点变了（此时界面
 正常但不动，欢迎提 issue 并附 DSH 版本）；④ 插件被别的 bundle 顶掉（控制台里应当
-能看到 `[dsh-better-ui-motion] v1.2.6 active (19 controllers)`，没有这一行就是没装上）。
+能看到 `[dsh-better-ui-motion] v1.2.7 active (19 controllers)`，没有这一行就是没装上）。
 
 **玻璃材质在 Windows 上有点糊？**
 `backdrop-filter` 依赖 GPU 合成。远程桌面、虚拟显卡或关闭硬件加速时会退化成
@@ -581,8 +636,8 @@ DSH **0.3.0-rc.1 与 0.3.0-rc.2**，声明为 `engines.dsh: "^0.3.0-rc.1"`（同
 它只读宿主公开的 `data-*` / `role` / `aria-*` 契约，不补丁构建产物、不改全局原型、
 不注册宿主已有的事件契约；与主题类、侧边栏类、工具类插件可以共存。
 
-**为什么不放截图？**
-没有真实渲染出来的图就不放。README 里所有时长都是实测数字，不是示意图。
+**截图是真实的吗？**
+是。仓库里的市场截图全部由隔离、真实运行的 DSH Web 0.3.0-rc.4 加载本插件后直接截取为 PNG，保存在 `assets/market/`；原始文件、主题/计算样式证据与录制脚本说明见该目录 README。没有用 HTML 拼界面冒充宿主，也没有把旧图当现状。截图只负责展示真实静态外观与可配置项，不拿一张静止图片冒充动画本身。
 
 ---
 
@@ -598,6 +653,8 @@ DSH **0.3.0-rc.1 与 0.3.0-rc.2**，声明为 `engines.dsh: "^0.3.0-rc.1"`（同
 | `scripts/settings-render.cjs` | 设置页没有勾选框、8 个开关、4 个滑杆、分组标题与 `0fr/1fr` 展开面板；越界 / 非步进值被夹取取整；依赖项置灰；恢复默认；卸载补写；`storage` 跨窗口同步 |
 | `scripts/row-stage.cjs` | 空行保持 0px；内容落下后逐帧 `0,1,2,4,…,38` 单调长到内容高度 |
 | `scripts/send-view.cjs` | 瞬移被拒→按 420ms 缓动落地；「保持位置」不动；发送结束一定落在底部 |
+| `scripts/motion-physics.cjs` | v1.2.7：闭式弹簧的零起点、过冲幅度、回落与时长；临界阻尼跟随器从静止起步、无过冲、事件叠加后速度连续（纯数学，不是浏览器性能测量） |
+| `scripts/motion-hygiene.cjs` | v1.2.7：默认关闭诊断时不写存储、不留定时器；源码门控/测量顺序、尾部折叠锚定只对真动画启动、捕获手势与键盘释放、反转从 live 值交接等结构断言（不替代真实浏览器） |
 | `scripts/version-audit.cjs` | 版本号体检：所有公开文本文件里的插件版本号必须等于 `package.json`；`client.js` 两行启动日志、两版 README 的安装地址与控制台示例、CHANGELOG 顶层条目都必须是当前版本；旧版本号只允许留在 CHANGELOG 历史条目 |
 
 另外，真实应用里的关键数字是**逐帧量出来的**：录屏 60fps、每帧比对位移
@@ -626,6 +683,8 @@ node scripts/session-switch.cjs # 会话切换入场时序，期望 SESSION_SWIT
 node scripts/settings-render.cjs # 设置页结构，期望 SETTINGS_OK switches: 8
 node scripts/row-stage.cjs      # 行入场逐帧，期望 ROW_STAGE_OK first: 0 sliver: 0
 node scripts/send-view.cjs      # 发送时视口，期望 SEND_VIEW_OK ...
+node scripts/motion-physics.cjs # 弹簧/临界跟随解析核对，期望 MOTION_PHYSICS_OK ...
+node scripts/motion-hygiene.cjs # 默认诊断零成本与结构不变量，期望 MOTION_HYGIENE_OK ...
 node scripts/resource-count.cjs # 观察器/监听器计数
 node scripts/version-audit.cjs  # 版本号体检，期望 VERSION_OK <当前版本> ...；发版前必跑
 ```
@@ -634,7 +693,7 @@ node scripts/version-audit.cjs  # 版本号体检，期望 VERSION_OK <当前版
 Host 半边。样式表在 `client.js` 的 `§0`，控制器按 `§1–§9` 分节。
 
 修改后最稳妥是在真实 DSH 里**完全退出再启动**验证；以 `link:` 方式安装时，窗口
-重载也会从磁盘重新加载 `client.js`（控制台里那行 `v1.2.6 module evaluated` 会再打
+重载也会从磁盘重新加载 `client.js`（控制台里那行 `v1.2.7 module evaluated` 会再打
 一次）。从 GitHub / 市场安装的副本需要重新安装才会换版本。
 
 ---

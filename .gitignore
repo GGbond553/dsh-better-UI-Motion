@@ -12,6 +12,9 @@ assets/preview-*.png
 /preview/
 *.capture.png
 
+# Local conversation workspace: reproducible runtime, recordings and video masters.
+/Video/
+
 # Node / pnpm
 node_modules/
 .pnpm-store/

@@ -34,6 +34,18 @@ transitions that have direction, rhythm and a settled end state.
 > **Motion is the point.** The frosted composer, question bubbles and light rim are part of the
 > package, but they are the surface, not the feature. The work went into the movement described below.
 
+## Real UI screenshots
+
+These are raw **1600×1000 PNG captures** from an isolated, real DSH Web 0.3.0-rc.4 instance with this plugin installed — not mockups or recreated HTML. The marketplace still set is independent of the promo video; see [the market gallery](assets/market/README.md) for both themes, menus and settings panels.
+
+| Dark · completed reply with question-bubble glass and action row | Light · tinted bubble and list typography after a streamed reply |
+|---|---|
+| <img src="assets/market/03-conversation-dark-complete.png" alt="Real DSH Web dark conversation with a completed answer and glass question bubble"> | <img src="assets/market/06-conversation-light-complete.png" alt="Real DSH Web light conversation with a completed list answer and tinted glass question bubble"> |
+| **Motion settings · per-surface switches and glass controls** | **Real model menu · selected entry and nested list** |
+| <img src="assets/market/10-plugin-settings-advanced-dark.png" alt="The plugin's 动效&UI settings on the real DSH settings dialog, advanced motion and glass controls expanded"> | <img src="assets/market/07-model-menu-root-dark.png" alt="Real DSH Web model selector root menu with model, reasoning level and team options"> |
+
+A still captures one honest state. Growth, damped follow and spring settling need the running plugin or a real recording to be seen.
+
 ## The 30-second version
 
 If any line below sounds familiar, this plugin is for you:
@@ -56,6 +68,7 @@ is the whole thing.
 
 ## Contents
 
+- [Real UI screenshots](#real-ui-screenshots)
 - [The 30-second version](#the-30-second-version)
 - [What changes](#what-changes)
 - [The motion, in detail](#the-motion-in-detail)
@@ -90,15 +103,18 @@ In one line: **new content grows in; old content folds back.**
 | Switching sessions | The transcript lifts 240ms on the compositor (translate only, no whole-tree fade) |
 | Returning to a running conversation | Detects the live turn, adopts its tail row and keeps following and growing it; history is not replayed |
 
-Every duration is multiplied by a single scale setting; reducing system motion keeps the static
-appearance and drops the animation.
+CSS / WAAPI token durations follow the single motion-intensity setting. The main layout-clock
+timelines (row growth, the send bridge and live follow) stay calibrated, a boundary made explicit
+in v1.2.7. Reducing system motion keeps the static appearance and drops decorative motion and
+height-opening animations.
 
 ---
 
 ## The motion, in detail
 
-All durations below are what the current build actually runs. Every one is multiplied by
-`--dsm-scale` (0.25–2 in Settings; 0 turns the whole layer off).
+All durations below are what the current build actually runs. Token-driven durations are multiplied
+by `--dsm-scale` (0.25–2 in Settings); layout-clock timelines are calibrated individually, as noted
+below and in §12.
 
 ### 1. The row growth curve: the signature effect
 
@@ -276,17 +292,67 @@ placed under the previous message and then moved.
 | Draft text lift | 280ms | same |
 | Composer collapse | 200ms | same (starts after the commit is laid out) |
 | Composer typing growth | 200ms | same (grow only) |
-| Control colour / scale | 130 / 230ms | `ease-soft` / `ease-spring` |
+| Control colour / scale release | 130 / 430ms | `ease-soft` / real damped `tap` spring (`linear()`, cubic fallback) |
 | Menu / dialog / tooltip enter | 200 / 260 / 120ms | `ease-out` |
 | Menu ghost exit | 150ms | `ease-out` |
 | Model label swap | 260ms (25ms stagger) | `ease-out` |
-| Model dropdown / rows / check | 230 / 18ms / 340ms | `ease-out` / `ease-spring` |
-| Live smooth follow | ~250ms settle | 90ms time constant, for the whole turn |
+| Model dropdown / rows / check | 230 / 18ms stagger / 580ms | `ease-out` / physical `pop` spring on check scale only, with a separate 160ms opacity tween |
+| Live smooth follow | ~250ms settle | critically damped second-order follower, ω=22.22 rad/s (same mean lag as τ=90ms), for the whole turn |
 | Tail row keeps growing | 660ms calibrated | clamp retained until the turn ends |
 | Back to bottom | 420ms | easeInOutCubic |
 | Session switch | 240ms | `ease-out` (translate only, compositor) |
 | Todo / dock panel | 330ms | `ease-out` |
 | First-token pulse | 1400ms loop | `ease-in-out` |
+
+### 12. v1.2.7 · Real damped motion, a calmer follower and a quieter hot path
+
+This release brings a motion-as-material philosophy — real physics instead of ornamental bounce,
+and a strict frame budget — into the plugin's own single-file engine. It keeps only what suits a
+quiet chat client: no WebGL / Canvas showpieces, no theatrical bounce. Every behaviour below is a
+real part of this plugin and can be checked numerically or against recorded frames.
+
+- **Real damped spring tokens.** At module evaluation a closed-form damped harmonic oscillator
+  (`m·x″ + c·x′ + k·x = 0`) is sampled into CSS `linear()`, so CSS transitions and WAAPI play it
+  without any new per-frame JavaScript. Both presets share stiffness 420. `tap` (damping 32,
+  ζ≈0.781, ~1.97% overshoot, 430ms) is the control release. `pop` (damping 24, ζ≈0.586, +10.34%
+  progress overshoot, peak ~189ms, 580ms) is reserved for the model check icon and an arriving
+  send button. The check's actual `scale` starts at 0.35 and peaks around 1.067; the send CTA starts
+  at 0.92 and peaks around 1.008 — tactile, not theatrical. Opacity uses a separate short tween so
+  it never clamps at 1 and blinks on the undershoot. Engines without `linear()` keep the old
+  `cubic-bezier` and lighter timing.
+- **Press follows the finger; release carries the tone.** `:active` uses the 130ms overshoot-free
+  `ease-soft`; the `tap` spring plays only on release. Springs animate `scale` / `transform` only.
+- **Critically damped live follow.** The old first-order decay reached peak speed on the event frame.
+  The new analytic follower advances both displacement and velocity,
+  `x(t)=(x₀+(v₀+ωx₀)t)e^(−ωt)`, with `ω=2/τ=22.22 rad/s`. It has the same mean lag as τ=90ms, starts
+  from zero velocity and never overshoots. Each new host step adds displacement while keeping
+  velocity, so consecutive arrivals form one continuous glide. Wheel, touch, dragging, pointer,
+  large jumps and turn end clear both states. It still writes only the flow's visual `translate`:
+  no real `scrollTop`, no layout read, no extra rAF. Repeated whole-pixel values are not rewritten.
+  **The timing/velocity figures are from an independent synthetic model, not a phone-FPS promise.**
+- **Field diagnostics cost nothing by default.** The 100ms send sampler, per-batch reason arrays,
+  ring buffer, synchronous storage write and window error listeners are all opt-in. A normal send
+  installs none of them, and `smoke-apply` no longer waits on an orphaned 1.2s diagnostic timer.
+  For isolated debugging set `localStorage.setItem('dsh-better-ui-motion.debug','1')`, reload, and
+  remove it afterwards. `__dsmPerf.enable()` remains a separate timing sampler.
+- **One read pass, then writes.** `stageTick` reads every due dirty row's `scrollHeight` before
+  writing any height, gap or mask. The 80ms measurement budget, whole-pixel writes, synchronous
+  first clamp, `max-height` ownership and rAF pause during hold are unchanged.
+- **Section gating and ownership.** The model menu follows the master/model switches rather than
+  the chat zone; label swaps, the arriving send CTA, right-hand panel, and the waiting hint's height
+  opening respect the master or reduced-motion state and belong to engines that can cancel them.
+  Unmount clears dataset markers too. The zero-specificity control transition no longer interpolates
+  `box-shadow` for every button; colour and spring press feedback remain.
+- **No bounce when a Turn closes.** The host hides folding rows synchronously in the click task, so
+  a reader parked at the tail first sees `scrollTop` clamped to the collapsed floor; the plugin then
+  restores the rows on the next rAF for its height WAAPI, one layout behind. Now click capture
+  remembers whether the reader was at the tail. Once a real disclosure animation is accepted, the
+  same flush anchors `scrollTop` to the live floor and follows it only for that short animation:
+  the bottom content stays still and the header settles monotonically instead of dropping then
+  springing back. This applies only when the reader was already at the tail; wheel, touch, drag,
+  keyboard paging, or any external scroll releases it immediately, and finish/cancel/unmount clean
+  up every listener and frame. Rapid close→open reversal is also retargeted from the live
+  height/margin/opacity to the natural open row, with no stranded inline clip or last-frame jump.
 
 ---
 
@@ -295,8 +361,9 @@ placed under the previous message and then moved.
 Animation is easy; not jittering, not stuttering and not fighting the user is the hard part:
 
 1. **Layout reads and writes are separated.** One batch reads every measurement, then writes; the
-   growth phase writes height every 32ms and re-measures on an 80ms throttle. A send that used to
-   queue 160 candidates at 40ms per frame now forces at most one layout per batch.
+   growth phase advances every frame, writes only changed whole pixels, and re-measures on an 80ms
+   throttle. Since v1.2.7 all due measurements are taken before the write loop. A send that used to
+   queue 160 candidates at 40ms per frame now forces at most one layout per admission batch.
 2. **No new layout is created.** The row stage animates `max-height` and crops with a mask; margins,
    sticky positioning and the host's layout stay identical. The send timeline no longer contains a
    single per-frame rectangle read either: the draft clone, the card collapse and the bridge spacer
@@ -326,7 +393,7 @@ Animation is easy; not jittering, not stuttering and not fighting the user is th
 Open **Plugins → Add plugin** and paste this line into "Package name or address":
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.6/dsh-better-ui-motion-1.2.6.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.7/dsh-better-ui-motion-1.2.7.tgz
 ```
 
 That downloads the 140 KB prebuilt package instead of cloning the repository. Pasting the repository
@@ -336,8 +403,8 @@ repository, icons and docs included, and is noticeably slower.
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.2.6 module evaluated
-[dsh-better-ui-motion] v1.2.6 active (19 controllers)
+[dsh-better-ui-motion] v1.2.7 module evaluated
+[dsh-better-ui-motion] v1.2.7 active (19 controllers)
 ```
 
 ### 2. Plugin market
@@ -352,14 +419,14 @@ Search for `dsh-better-UI&Motion` or `dsh-better-ui-motion` in the DeepSeek Harn
 ### 3. Command line (cmd / PowerShell only)
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.6/dsh-better-ui-motion-1.2.6.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.7/dsh-better-ui-motion-1.2.7.tgz
 ```
 
 Git Bash and other MSYS shells do not resolve an extensionless `dsh` through `PATHEXT`, so they need
 the extension:
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.6/dsh-better-ui-motion-1.2.6.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.7/dsh-better-ui-motion-1.2.7.tgz
 ```
 
 The four ways this looks broken when it is not:
@@ -401,8 +468,8 @@ The rest lives in Advanced controls:
 
 | Setting | Default | Range | Effect |
 |---|---|---|---|
-| Motion master switch | On | On / Off | Stops all animation, keeps the static look |
-| Motion scale | 1× | 0.25–2 (step 0.05) | Multiplies every duration |
+| Motion master switch | On | On / Off | Stops this layer's animation, keeps the static look |
+| Motion scale | 1× | 0.25–2 (step 0.05) | Scales controllable CSS/WAAPI token durations; layout-clock main timelines stay calibrated |
 | Viewport on send | Glide to the bottom | Glide / Stay / Jump | What happens when you send from above the tail (below) |
 | Conversation motion | On | On / Off | Row stage, send timeline, session switch |
 | Smooth follow while writing | On | On / Off | Lets new content glide into view while the model writes; off restores the stock instant follow (needs Conversation motion) |
@@ -472,9 +539,16 @@ Every question you send — the bubble the host tags with `data-message-bubble` 
 
 ## Performance
 
-- The plugin's own callbacks measure **≤0.3ms**; a full turn of row-stage batches costs 2.6–6.8ms.
-- The smooth follow only runs inside a live turn: one rAF write on a 90ms time constant, no
-  layout reads, one write per frame, stopped and handed back to the host at turn end.
+- Earlier developer measurements put the plugin's own callbacks at **≤0.3ms** and a full turn of
+  row-stage batches at 2.6–6.8ms. Those pre-v1.2.7 baselines are not presented as new phone-FPS
+  numbers; v1.2.7 adds structural regressions and real-Web capture evidence.
+- The smooth follow runs only inside a live turn: one rAF, an analytic critically damped follower
+  (ω=22.22 rad/s, same mean lag as τ=90ms), no layout reads. Displacement and velocity stay
+  continuous, duplicate whole-pixel writes are skipped, and turn end clears both states before
+  handing the viewport back.
+- **A normal send pays no diagnostics.** No 100ms sampler interval, no per-batch reason arrays, no
+  synchronous `localStorage` write; those run only with the explicit debug flag. `stageTick` reads
+  all due height measurements before its write loop.
 - Overlay entrances are travel/scale only, never opacity through a glass ancestor; exit clones
   are capped at 600 nodes / media / glass; an entrance yields to a host animation and does not
   replay the same surface within 500ms.
@@ -490,6 +564,9 @@ Every question you send — the bubble the host tags with `data-message-bubble` 
 - The built-in sampler is off by default. Run `__dsmPerf.enable()` in the console, send a message,
   and read the timing table, layout-read counts, long-frame attribution and decision trace.
   `__dsmPerf.flush()` prints on demand; `__dsmPerf.disable()` stops it.
+- The field decision ring (`dsh-better-ui-motion.diagnostic`) is a separate opt-in tool. In an
+  isolated debugging session run `localStorage.setItem('dsh-better-ui-motion.debug','1')` and
+  reload; remove the key afterwards. Do not leave collection running in a private conversation.
 
 ---
 
@@ -499,7 +576,7 @@ Every question you send — the bubble the host tags with `data-message-bubble` 
   (`data-*`, `role`, `aria-*`), never hashed class names.
 - If a future host renames a structure, that surface degrades to "no animation" without errors or
   layout damage.
-- **Declared support: `0.3.0-rc.1` and `0.3.0-rc.2`.** `package.json` sets `engines.dsh` to
+- **Declared support: `0.3.0-rc.1` and `0.3.0-rc.2`; v1.2.7 was additionally checked in an isolated real Web instance of this machine's `0.3.0-rc.4`.** `package.json` sets `engines.dsh` to
   `^0.3.0-rc.1`. Under SemVer prerelease matching that accepts `0.3.0-rc.1`, `0.3.0-rc.2`, the
   `0.3.0` release and later `0.3.x` patches, and never `0.4`. The host validates against this range
   and refuses anything outside it with `incompatible-version`.
@@ -591,7 +668,7 @@ mid-animation clears the inline heights, masks and rims it owned, and the app re
 Check in order: ① the OS "reduce motion" setting (the plugin degrades to the static look);
 ② the master or per-surface switch; ③ a host upgrade that moved an anchor (the UI works, nothing
 moves — please open an issue with your DSH version); ④ another bundle replaced the plugin
-(the console should say `[dsh-better-ui-motion] v1.2.6 active (19 controllers)`; no line means it
+(the console should say `[dsh-better-ui-motion] v1.2.7 active (19 controllers)`; no line means it
 is not loaded).
 
 **The glass looks blurry on Windows?**
@@ -605,9 +682,12 @@ It only reads the contract the host publishes (`data-*` / `role` / `aria-*`). It
 artifacts, does not touch global prototypes and does not claim host events, so theme, sidebar and
 tooling plugins coexist with it.
 
-**Why are there no screenshots?**
-Because there is no real render behind them. Every duration in this document was measured, not
-drawn.
+**Are the screenshots real?**
+Yes. Every marketplace still is a raw PNG taken from an isolated, genuinely running DSH Web
+0.3.0-rc.4 instance with this plugin loaded, stored in `assets/market/` together with capture
+evidence. No HTML imitation of the host and no stale illustration is presented as the current UI.
+A still shows real static appearance and configurable controls; it does not pretend to be the
+animation itself.
 
 ---
 
@@ -624,6 +704,8 @@ sits alongside them:
 | `scripts/settings-render.cjs` | No checkboxes; 8 switches and 4 sliders, group headings and a `0fr/1fr` panel; out-of-range / off-step values clamped and snapped; dependent controls disabled; restore defaults; unmount flush; cross-window `storage` sync |
 | `scripts/row-stage.cjs` | An empty row stays at 0px; once filled it grows `0,1,2,4,…,38` monotonically to its content height |
 | `scripts/send-view.cjs` | The instant jump is refused and eased instead; `keep` does not move; a send always ends on the floor |
+| `scripts/motion-physics.cjs` | v1.2.7: closed-form spring rest/overshoot/undershoot/timing, and the critically damped follower's zero initial velocity, no overshoot and velocity continuity across stacked steps (pure math, not a browser performance measurement) |
+| `scripts/motion-hygiene.cjs` | v1.2.7: diagnostics disabled by default leave no storage writes or timers; source-level gating and measurement-order invariants, tail-only disclosure pin lifetime/capture gesture/keyboard release, and live-state reversal handoff (not a browser substitute) |
 | `scripts/version-audit.cjs` | Version audit: every plugin version token in public text files must equal `package.json`; the two `client.js` boot lines, both README install URLs and console samples, and the newest CHANGELOG entry must all name the current version; old numbers are allowed only in CHANGELOG history |
 
 The numbers in this document came from measuring the real app frame by frame (a 60fps screen
@@ -653,6 +735,8 @@ node scripts/session-switch.cjs # session-switch ordering; expect SESSION_SWITCH
 node scripts/settings-render.cjs # settings page shape; expect SETTINGS_OK switches: 8
 node scripts/row-stage.cjs      # row entrance, frame by frame; expect ROW_STAGE_OK first: 0 sliver: 0
 node scripts/send-view.cjs      # viewport on send; expect SEND_VIEW_OK ...
+node scripts/motion-physics.cjs # analytic spring/follower checks; expect MOTION_PHYSICS_OK ...
+node scripts/motion-hygiene.cjs # zero-cost default diagnostics and invariants; expect MOTION_HYGIENE_OK ...
 node scripts/resource-count.cjs # observer/listener counts
 node scripts/version-audit.cjs  # version audit; expect VERSION_OK <current> ... — run before every release
 ```
@@ -663,7 +747,7 @@ files); `index.js` is an empty Host half. The stylesheet lives in `§0`; control
 
 After a change, the safest check is a real DSH with a **full quit and restart**. When the plugin is
 installed with `link:` a window reload also re-reads `client.js` from disk (the
-`v1.2.6 module evaluated` line appears again in the console); a copy installed from GitHub or the
+`v1.2.7 module evaluated` line appears again in the console); a copy installed from GitHub or the
 market has to be reinstalled to change version.
 
 ---
