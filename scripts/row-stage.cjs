@@ -228,9 +228,11 @@ api.apply(ctx)
 /* --- the flow observer the stage listens on ------------------------------ */
 
 const flowObserver = observers.find(observer => observer.target === documentElement
-  && observer.options?.childList === true && observer.options?.subtree === true
-  && observer.options?.characterData === true)
-assert.ok(flowObserver !== undefined, 'the stage observes the document root for childList + characterData mutations')
+  && observer.options?.childList === true && observer.options?.subtree === true)
+assert.ok(flowObserver !== undefined, 'the stage observes the document root for structural childList mutations')
+const initialCharObserver = observers.find(observer => observer.target === documentElement
+  && observer.options?.characterData === true && observer.options?.subtree === true)
+assert.strictEqual(initialCharObserver, undefined, 'the characterData observer is opened only when a legacy row clamps')
 
 /** Deliver one mutation batch, as the browser would after a commit. */
 function commitTo (target, added) {
@@ -259,6 +261,9 @@ const staged = row => row.hasAttribute('data-dsm-staged')
 
 const row = makeRow(0, '0px')
 commitTo(flow, [row])
+assert.ok(observers.some(observer => observer.target === documentElement
+  && observer.options?.characterData === true && observer.options?.subtree === true),
+  'staging a clamped row opens the temporary characterData observer')
 
 assert.strictEqual(staged(row), true, 'the row is staged in the committing callback')
 assert.strictEqual(maxHeightOf(row), '0px', 'the clamp lands before the first paint')

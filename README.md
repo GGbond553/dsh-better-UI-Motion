@@ -553,6 +553,7 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
 ## 性能
 
 - **长上下文发送/流式深度优化（1.3.0）**：长会话（实测 76 轮 / 313 行 / 约 24 万像素滚动内容）在发送和输出期间自动为**离屏历史行**启用 `content-visibility:auto`（只跳 `data-dsm-staged` 行；短会话与历史浏览不启用）。当前正在输出的助手答案行在**自然布局一次**后走 Reserve & Lag 揭示：ResizeObserver 只喂高度差，320ms 余弦入场与后续 660ms 校准增长都变成**一条合成器 `linear()` 位移轨道**，不再每帧写 `max-height`/`margin-top`、不再 80ms 轮询 `scrollHeight`、不再驱动宿主 ResizeObserver/ScrollFollow 每帧重排。答案行覆盖视口后，揭示位移从整列 `.column` 收窄到**该行自身**（3000px 级层而非 20 万像素列），其它行的交叉观察与绘制不再参与；临时加 `will-change: transform` 并随动画结束清理。其它行、历史发送、关闭动效/减少动态仍走原有 clamp 路径；不支持 WAAPI/`linear()` 时自动回退到现有 rAF 揭示。
+- 根级 flow 观察器只保留 `childList`；仅当仍有旧式 clamp 行生长时才临时观察字符变化，Reserve 行只由 ResizeObserver 驱动，流式 token 不再触发文档级观察回调。
 - **实测（隔离真实 DSH Web 0.3.0-rc.4，1440×900，headless Edge 取消限帧 `--disable-frame-rate-limit --disable-gpu-vsync`，无 trace/profile 采样；固定 76 轮长会话，滚动高度 243,344px）**：
   - 旧 1.3.0 基线（43 轮/178 行/138k px）：流式阶段 **26.8fps**，发送到结束整体 **37.1fps**；
   - 本次最终版（313 行/243k px，比基线更大）：流式阶段 **328.6fps 平均**，帧间隔 **p50 1.2ms / p95 15.7ms / p99 17.1ms**，`>3.33ms` 的帧 133/652，`>16.7ms` 13 帧，最长 115.6ms；300–1000ms 窗口 **283.8fps**；首 token 等待窗口 112fps，宿主提交窗口约 38fps。

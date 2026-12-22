@@ -4757,6 +4757,8 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       const off = () => motionOff() || chatOff() || isReduced(reduce)
       const ime = createImeGuard()
       let flowObserver = null
+      let flowRecordsHandler = null
+      let stageCharObserver = null
       let gateObserver = null
       let onReduceChange = null
       let flowFrame = 0
@@ -4900,6 +4902,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         const ended = stage.items.get(element)
         if (ended !== undefined && DIAG.enabled) diagPush('stage.end', { t: Math.round(ended.total), r: Math.round(ended.revealed) })
         stage.items.delete(element)
+        if (stage.items.size === 0) setStageCharacterData(false)
         stage.dirty.delete(element)
         stage.queued.delete(element)
         stage.tail.delete(element)
@@ -5007,6 +5010,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           gapShown: gap,
           gapKnown: true,
         })
+        setStageCharacterData(true)
         PERF.trace('stage.adopt', `${row.getAttribute('data-chat-flow-kind') || 'row'} ${height.toFixed(0)}px`)
         stageEnsure()
       }
@@ -5549,7 +5553,29 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
        * one drain per delivery, all reads first, then all writes.
        */
       function drainStageQueue() {
+        if (stage.queued.size === 0) return
         flushStageQueue()
+      }
+
+      /**
+       * Character-data mutations are only needed while a legacy clamped row
+       * is growing (it has to re-measure its scrollHeight). Reserve & Lag rows
+       * are observed by ResizeObserver instead, so streaming text no longer
+       * triggers a document-wide characterData callback at all. Structural
+       * childList records stay on the always-on root observer.
+       */
+      function setStageCharacterData(on) {
+        if (on) {
+          if (stageCharObserver === null && typeof MutationObserver === 'function') {
+            stageCharObserver = new MutationObserver(records => {
+              if (flowRecordsHandler !== null) flowRecordsHandler(records)
+            })
+            stageCharObserver.observe(document.documentElement, { characterData: true, subtree: true })
+          }
+        } else if (stageCharObserver !== null) {
+          stageCharObserver.disconnect()
+          stageCharObserver = null
+        }
       }
 
       /**
@@ -5746,6 +5772,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           // re-reads it on the batch that fills the row in.
           gapKnown: gap > 0,
         })
+        setStageCharacterData(true)
         stageEnsure()
       }
 
@@ -5753,6 +5780,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         stopReserveTail()
         for (const element of [...stage.items.keys()]) stageEnd(element)
         stage.items.clear()
+        setStageCharacterData(false)
         stage.dirty.clear()
         stage.queued.clear()
         stage.tail.clear()
@@ -8009,9 +8037,12 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // first successful bind happened one frame AFTER the first message
         // mounted its rows, so every entrance was missed on an idle screen.
         if (flowObserver === null) {
-          flowObserver = new MutationObserver(records => handleFlowRecords(records))
-          flowObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true })
+          flowObserver = new MutationObserver(records => {
+            if (flowRecordsHandler !== null) flowRecordsHandler(records)
+          })
+          flowObserver.observe(document.documentElement, { childList: true, subtree: true })
         }
+        flowRecordsHandler = handleFlowRecords
         const flow = currentFlow()
         if (flow === null) {
           if (boundFlowEl !== null && !boundFlowEl.isConnected) boundFlowEl = null
@@ -8137,9 +8168,13 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
               if (node.hasAttribute('hidden')) continue
               // Mark before the first paint after insertion; only these get the
               // directional entrance, so remounts and history never replay it.
-              const items = node.matches('[data-chat-flow-kind]')
-                ? [node]
-                : Array.from(node.querySelectorAll('[data-chat-flow-kind]'))
+            const items = node.matches('[data-chat-flow-kind]')
+              ? [node]
+              : Array.from(node.querySelectorAll('[data-chat-flow-kind]'))
+            if (items.length === 0 && node.closest('[data-chat-flow-kind]') !== null) {
+              PERF.trace('stage.skip', 'inside a row')
+              continue
+            }
               for (const item of items) {
                 if (enteredRows.has(item)) continue
                 if (item.hasAttribute('data-dsm-first-token')) continue
@@ -8574,6 +8609,8 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         document.removeEventListener('input', onDraftInput, true)
         document.removeEventListener('click', onClick, true)
         if (flowObserver !== null) flowObserver.disconnect()
+        flowRecordsHandler = null
+        setStageCharacterData(false)
         syncLiveLazy(false)
         if (buttonObserver !== null) buttonObserver.disconnect()
         if (resize !== null) resize.disconnect()
