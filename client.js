@@ -987,6 +987,37 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
   /* Effort rows are host-native; no plugin transitions on the track/thumb. */
 }
+
+/* Master/reduced-motion guards for the settings page's inline transitions.
+   These inline styles are authored by React, not by the media block above, so
+   without an explicit override they kept animating switches, chevrons and the
+   advanced panel even when motion was disabled. */
+html[data-dsm-motion='off'] [data-dsm-settings],
+html[data-dsm-motion='off'] [data-dsm-settings] *,
+html[data-dsm-motion='off'] [data-dsm-settings]::before,
+html[data-dsm-motion='off'] [data-dsm-settings]::after {
+  transition: none !important;
+  animation: none !important;
+}
+html[data-dsm-motion='off'] [data-phase] header[data-window-drag] {
+  transition: none !important;
+}
+html[data-dsm-motion='off'] [data-composer-card]::before,
+html[data-dsm-motion='off'] [data-dsm-first-token],
+html[data-dsm-motion='off'] [data-dsm-first-token]::before {
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-dsm-settings],
+  [data-dsm-settings] *,
+  [data-dsm-settings]::before,
+  [data-dsm-settings]::after,
+  [data-phase] header[data-window-drag],
+  [data-slot="conversation.chat.flow"] [data-dsm-staged] {
+    transition: none !important;
+    animation: none !important;
+  }
+}
 `
 
     /**
@@ -1309,8 +1340,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const next = transcriptSignal.identityOf(element)
         const previous = transcriptSignal.session
         transcriptSignal.content = element
-        if (!replaced && next === previous) return false
         transcriptSignal.session = next
+        // A replaced DOM node is not by itself a conversation switch. React
+        // remounts the same transcript container during a normal send (and
+        // while its hero screen settles); treating that as a switch skipped
+        // the first row's stage and replayed a whole-transcript slide. Only a
+        // real session identity change is a switch.
+        if (next === previous) return false
         // Hero ↔ session is not a switch: starting a conversation commits its
         // first row through the send path, which owns that motion. Sliding the
         // whole transcript there would be noise on every first message.
@@ -1399,23 +1435,36 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         frameReads = 0
       }
 
+      const onVisibility = () => {
+        // A background tab pauses rAF. The first resumed callback would see
+        // the whole hidden interval as one giant "long frame"; reset the
+        // baseline at the visibility boundary instead of blaming it on layout.
+        lastFrameAt = 0
+        frameLabels = new Set()
+        frameReads = 0
+      }
+
       function startMonitor() {
         if (monitor !== 0 || typeof requestAnimationFrame !== 'function') return
         lastFrameAt = 0
         monitor = requestAnimationFrame(monitorStep)
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
       }
 
       function stopMonitor() {
         if (monitor !== 0) cancelAnimationFrame(monitor)
         monitor = 0
         lastFrameAt = 0
+        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
       }
 
       function report(tag) {
+        stopMonitor()
         if (typeof console === 'undefined' || stats.size === 0) {
           stats.clear()
           longFrames.length = 0
           layout.clear()
+          traces.length = 0
           return
         }
         const rows = []
@@ -1479,7 +1528,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         },
         shutdown() {
           api.disable()
-          if (typeof window !== 'undefined') delete window.__dsmPerf
+          if (typeof window !== 'undefined' && window.__dsmPerf === api) delete window.__dsmPerf
         },
         /** Chronological decision log (why an animation did or did not run). */
         trace(label, detail) {
@@ -1647,7 +1696,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.8 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.0 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -1686,10 +1735,18 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     }
 
     /**
-     * Duration scale from the settings, read without a layout flush. */
+     * Duration scale from the settings. The inline token is the fast path; a
+     * stylesheet/class token (documented `.dsh-motion-off { --dsm-scale:0 }`)
+     * is only consulted when the inline value is absent.
+     */
     const motionScale = () => {
       if (typeof document === 'undefined') return 1
-      const value = Number.parseFloat(document.documentElement.style.getPropertyValue('--dsm-scale'))
+      const root = document.documentElement
+      let raw = root.style.getPropertyValue('--dsm-scale')
+      if (raw === '') {
+        try { raw = getComputedStyle(root).getPropertyValue('--dsm-scale') } catch { raw = '' }
+      }
+      const value = Number.parseFloat(raw)
       return Number.isFinite(value) ? Math.max(0, value) : 1
     }
 
@@ -1751,6 +1808,32 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       && document.documentElement.dataset.dsmFollow === 'off'
     const overlaysOff = () => typeof document !== 'undefined'
       && document.documentElement.dataset.dsmOverlays === 'off'
+    const modelOff = () => typeof document !== 'undefined'
+      && document.documentElement.dataset.dsmModel === 'off'
+
+    // Host locale fallbacks. The composer, CTA and back-to-bottom labels are
+    // localized by DSH; keying gestures on English/Chinese alone silently
+    // removed the motion in ja/es/fr/pt/ru/de. These predicates are shared by
+    // the gesture, hint, CTA and scroll controllers so they never disagree.
+    const isStopLabel = label => /stop|停止|暂停|停止生成|生成を停止|detener|arrêter|parar|останов|stoppen/i.test(String(label || ''))
+    const isSendLabel = label => {
+      const text = String(label || '')
+      if (isStopLabel(text)) return false
+      if (/settings|设置|設定|反馈|feedback/i.test(text)) return false
+      return /send|发送|送信|enviar|envoyer|отправ|senden|submit|提交|queue|steer|排队|引导|キュー|очередь|colar|fileira|file d'attente|einreihen/i.test(text)
+    }
+    const isBottomLabel = label => /底部|bottom|最下部|fundo|bas|unten|низу|вниз/i.test(String(label || ''))
+    /**
+     * The new-conversation hero has a session id in this host, so an empty
+     * transcript with a fresh id is not proof that history is loading. Its
+     * phase marker distinguishes a blank new chat (rows will be the first
+     * message) from an existing conversation whose rows are still fetching.
+     */
+    const isHeroTranscript = element => {
+      if (element === null || element === undefined || typeof element.getAttribute !== 'function') return false
+      if (element.getAttribute('data-content-phase') === 'hero') return true
+      try { return element.querySelector('[data-content-phase="hero"]') !== null } catch { return false }
+    }
 
     /**
      * One owned height animation per element (todo panel, dock zone).
@@ -1965,7 +2048,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         lazyRows: '对话行懒渲染（实验）',
         lazyRowsHint: '滚出视口的行只保留占位尺寸，滚回来再渲染',
         sendScroll: '发送时视口',
-        sendScrollHint: '停在对话流上方发送消息时，视口怎么处理；动效总开关关闭时按“直接到底部”执行',
+        sendScrollHint: '停在对话流上方发送消息时，视口怎么处理；“平滑滑到底部”在动效关闭时按“直接到底部”执行，“保持当前位置”始终可用',
         sendScrollSmooth: '平滑滑到底部',
         sendScrollKeep: '保持当前位置',
         sendScrollInstant: '直接到底部',
@@ -2010,7 +2093,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         lazyRows: 'Lazy conversation rows (experimental)',
         lazyRowsHint: 'Rows outside the viewport keep a placeholder size and render when scrolled back',
         sendScroll: 'Viewport on send',
-        sendScrollHint: 'What happens when you send while reading above the tail; jumps when the motion switch is off',
+        sendScrollHint: 'What happens when you send while reading above the tail; “Glide to the bottom” jumps when motion is off, while “Stay where I am” always stays available',
         sendScrollSmooth: 'Glide to the bottom',
         sendScrollKeep: 'Stay where I am',
         sendScrollInstant: 'Jump to the bottom',
@@ -2126,20 +2209,34 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       const [value, setValue] = React.useState(readSettings)
       const [advanced, setAdvanced] = React.useState(false)
       const latest = React.useRef(value)
+      const skipWrite = React.useRef(false)
+      const dirty = React.useRef(false)
       latest.current = value
       React.useEffect(() => {
         // Apply immediately (the variables are cheap), persist on a trailing
         // edge: dragging a slider fires a pointer event per pixel, and each
         // write was a sync JSON.stringify + localStorage.setItem.
         applySettings(value)
-        const timer = window.setTimeout(() => writeSettings(value), 150)
+        if (skipWrite.current) {
+          // State adopted from another window's storage event must not be
+          // echoed back over a newer write from that window.
+          skipWrite.current = false
+          return undefined
+        }
+        dirty.current = true
+        const timer = window.setTimeout(() => {
+          writeSettings(value)
+          dirty.current = false
+        }, 150)
         return () => window.clearTimeout(timer)
       }, [value])
       React.useEffect(() => () => {
         // Unmount-only flush. Closing the settings page (or the window) inside
         // the debounce window used to drop the last change; a ref keeps the
         // latest value without re-registering this effect on every drag step.
-        writeSettings(latest.current)
+        // Only locally dirty values are flushed; a value adopted from another
+        // window must never overwrite that window on unmount.
+        if (dirty.current) writeSettings(latest.current)
       }, [])
       React.useEffect(() => {
         // Another DSH window of this profile shares the same localStorage. Its
@@ -2149,6 +2246,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
         const onStorage = event => {
           if (event !== undefined && event !== null && event.key !== null && event.key !== undefined && event.key !== SETTINGS_KEY) return
+          dirty.current = false
+          skipWrite.current = true
           setValue(readSettings())
         }
         window.addEventListener('storage', onStorage)
@@ -2156,7 +2255,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           if (typeof window.removeEventListener === 'function') window.removeEventListener('storage', onStorage)
         }
       }, [])
-      const set = (key, next) => setValue(current => ({ ...current, [key]: next }))
+      const set = (key, next) => {
+        dirty.current = true
+        setValue(current => ({ ...current, [key]: next }))
+      }
       const motionPaused = value.motion === 'off'
       const chatOff = value.chat === 'off'
       const glassOff = value.glass === 'off'
@@ -2209,6 +2311,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         style: { paddingTop: '12px', paddingBottom: '2px', fontSize: '11px', fontWeight: 600, letterSpacing: '0.04em', color: 'var(--dsw-alias-label-tertiary)' },
       }, text)
       return React.createElement('div', {
+        'data-dsm-settings': '',
         style: { display: 'flex', flexDirection: 'column', gap: '4px', padding: '4px 0 24px', maxWidth: '640px' },
       },
       React.createElement('h2', {
@@ -2310,7 +2413,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         React.createElement('button', {
           type: 'button',
           disabled: changed === 0,
-          onClick: () => { if (changed !== 0) setValue({ ...SETTINGS_DEFAULTS }) },
+          onClick: () => {
+            if (changed !== 0) {
+              dirty.current = true
+              setValue({ ...SETTINGS_DEFAULTS })
+            }
+          },
           style: {
             padding: '5px 12px', borderRadius: '8px', border: '0.5px solid var(--dsw-alias-border-l2)',
             background: 'transparent', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px',
@@ -2400,6 +2508,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       // long transcripts.
       const inflight = new Set()
       const pending = new Map()
+      /** Exit overlays keep card/context content visible while the host unmounts it. */
+      const pendingCardOverlays = new WeakMap()
+      const liveCardOverlays = new Map()
       let frame = 0
       /** Short-lived viewport anchor for a transcript fold that began at the tail. */
       let floorPin = null
@@ -2456,6 +2567,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         token.release = event => {
           if (event !== undefined && event.type === 'keydown'
             && !['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '].includes(event.key)) return
+          // A second disclosure click hands the anchor over at flush; the
+          // press itself must not drop it early, or a held pointer on another
+          // toggle lets the floor clamp before that toggle's rAF runs.
+          if (event !== undefined && event.type === 'pointerdown') {
+            const target = event.target
+            if (target instanceof Element
+              && target.closest('button[data-turn-process], [data-step-process] button[aria-expanded], [data-disclosure-row][role="button"], [role="button"][aria-expanded]') !== null) return
+          }
           stopFloorPin(token)
         }
         // Capture on window, not bubble on the scroller: an intermediate glass
@@ -2468,7 +2587,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         document.addEventListener('keydown', token.release, true)
         floorPin = token
         const pin = () => {
-          if (floorPin !== token || !scroller.isConnected) return
+          if (floorPin !== token) return
+          if (!scroller.isConnected) {
+            stopFloorPin(token)
+            return
+          }
           const floor = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
           const top = scroller.scrollTop
           // If something other than our write moved away from the last floor
@@ -2651,6 +2774,73 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         return duration
       }
 
+      /** Remove a prepared/live content overlay for this card root. */
+      function clearCardOverlay(element) {
+        const prepared = pendingCardOverlays.get(element)
+        if (prepared !== undefined) {
+          pendingCardOverlays.delete(element)
+          prepared.overlay.remove()
+        }
+        const live = liveCardOverlays.get(element)
+        if (live !== undefined) {
+          liveCardOverlays.delete(element)
+          try { live.animation.cancel() } catch { /* settled */ }
+          live.overlay.remove()
+        }
+      }
+
+      /**
+       * Host DisclosureRow unmounts its body in the click commit. Clone the
+       * open card before that happens, hide the cloned header (the real header
+       * stays visible), and use the overlay to keep the content on screen while
+       * the card collapses on its 260ms close curve. This avoids the emptied-
+       * box shrink that read as the content vanishing first.
+       */
+      function prepareCardOverlay(root, toggle) {
+        if (root === null || toggle === null || toggle.getAttribute('aria-expanded') !== 'true') return
+        clearCardOverlay(root)
+        try {
+          if (root.querySelectorAll('*').length > 400 || root.querySelector('video, canvas, iframe') !== null) return
+          const rect = root.getBoundingClientRect()
+          if (rect.width < 8 || rect.height < 8) return
+          const clone = root.cloneNode(true)
+          clone.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'))
+          const clonedHeader = clone.querySelector('[data-disclosure-header]')
+            ?? clone.querySelector('[data-disclosure-row]')
+          if (clonedHeader !== null) clonedHeader.style.visibility = 'hidden'
+          clone.setAttribute('aria-hidden', 'true')
+          clone.setAttribute('inert', '')
+          const overlay = document.createElement('div')
+          overlay.setAttribute('data-dsm-card-ghost', '')
+          overlay.setAttribute('aria-hidden', 'true')
+          Object.assign(overlay.style, {
+            position: 'fixed',
+            left: `${rect.left}px`,
+            top: `${rect.top}px`,
+            width: `${rect.width}px`,
+            height: `${rect.height}px`,
+            overflow: 'hidden',
+            pointerEvents: 'none',
+            zIndex: '1198',
+            visibility: 'hidden',
+            borderRadius: getComputedStyle(root).borderRadius,
+          })
+          Object.assign(clone.style, {
+            position: 'absolute',
+            left: '0',
+            top: '0',
+            width: `${rect.width}px`,
+            margin: '0',
+            background: 'transparent',
+            boxShadow: 'none',
+            borderColor: 'transparent',
+          })
+          overlay.append(clone)
+          document.body.append(overlay)
+          pendingCardOverlays.set(root, { overlay, height: rect.height })
+        } catch { /* fixture or restricted DOM: animate the box without overlay */ }
+      }
+
       function applyCard(item, scale) {
         const element = item.element
         if (!element.isConnected) return 0
@@ -2661,9 +2851,50 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         cancel(element)
         clearInline(element)
         const after = element.getBoundingClientRect().height
-        if (Math.abs(after - item.before) < 1.5) return 0
-        const duration = OPEN_MS * scale
-        return animateHeight(element, item.before, after, duration, undefined, extras) === null ? 0 : duration
+        if (Math.abs(after - item.before) < 1.5) {
+          clearCardOverlay(element)
+          return 0
+        }
+        const closing = after < item.before
+        const duration = (closing ? CLOSE_MS : OPEN_MS) * scale
+        const prepared = closing ? pendingCardOverlays.get(element) : null
+        if (closing && prepared !== undefined) pendingCardOverlays.delete(element)
+        else clearCardOverlay(element)
+        const animation = animateHeight(element, item.before, after, duration, undefined, extras)
+        if (animation === null) {
+          clearCardOverlay(element)
+          if (prepared !== undefined) prepared.overlay.remove()
+          return 0
+        }
+        if (closing && prepared !== undefined) {
+          const overlay = prepared.overlay
+          const ghost = safeAnimate(overlay, [
+            { height: `${prepared.height.toFixed(2)}px`, opacity: 1 },
+            { height: `${after.toFixed(2)}px`, opacity: 0.3 },
+          ], { duration, easing: EASE, fill: 'forwards' })
+          if (ghost === null) {
+            overlay.remove()
+          } else {
+            overlay.style.visibility = ''
+            liveCardOverlays.set(element, { overlay, animation: ghost })
+            let ghostDone = false
+            const endGhost = () => {
+              if (ghostDone) return
+              ghostDone = true
+              if (liveCardOverlays.get(element)?.animation === ghost) liveCardOverlays.delete(element)
+              try { ghost.cancel() } catch { /* settled */ }
+              overlay.remove()
+            }
+            ghost.onfinish = endGhost
+            ghost.oncancel = () => {
+              if (ghostDone) return
+              ghostDone = true
+              if (liveCardOverlays.get(element)?.animation === ghost) liveCardOverlays.delete(element)
+              overlay.remove()
+            }
+          }
+        }
+        return duration
       }
 
       /**
@@ -2876,8 +3107,20 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         return details.closest('[data-chat-flow-kind="model-retry"]') !== null ? details : null
       }
 
-      function onClick(event) {
-        const target = event.target
+      /** Highest laid-out descendant below `row` on the path to `anchor`. */
+      function visualBox(row, anchor) {
+        let node = anchor
+        let best = null
+        while (node !== null && node !== row && row.contains(node)) {
+          let display = ''
+          try { display = getComputedStyle(node).display } catch { display = '' }
+          if (display !== 'contents') best = node
+          node = node.parentElement
+        }
+        return best
+      }
+
+      function trigger(target, event) {
         if (!(target instanceof Element)) return
         if (document.documentElement.dataset.dsmDisclosures === 'off') return
         // Nothing below can animate on its own, so skip every measurement.
@@ -2902,7 +3145,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           )
           if (!Number.isFinite(scale) || scale === 0) return
           // Cancel the native toggle, then animate our own.
-          event.preventDefault()
+          if (event !== undefined && typeof event.preventDefault === 'function') event.preventDefault()
           animateDetails(details, Math.max(0, scale))
           return
         }
@@ -2940,6 +3183,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Tool rows and assistant reasoning own one card-like container.
         const card = target.closest('[data-chat-call-id], [data-variant="think"]')
         if (card !== null) {
+          const disclosure = target.closest('[data-disclosure-row]')
+          if (disclosure !== null) prepareCardOverlay(card, disclosure)
           queue(card, {
             kind: 'card', element: card, before: card.getBoundingClientRect().height,
             viewport: bottomViewport(target),
@@ -2947,11 +3192,16 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           return
         }
 
-        // A context-injection row is a disclosure without a card wrapper; its
-        // body mounts inside the node seat, which is what can grow smoothly.
+        // A context-injection row is a host DisclosureRow. Its slot wrapper is
+        // `display: contents` (0×0, no box to animate), so target the actual
+        // laid-out disclosure root below that wrapper instead.
         const contextRow = target.closest('[data-chat-flow-kind="context"]')
         if (contextRow !== null) {
-          const seat = contextRow.querySelector(':scope > [data-slot="conversation.chat.node"]') ?? contextRow
+          const disclosure = target.closest('[data-disclosure-row]')
+          if (disclosure === null || !contextRow.contains(disclosure)) return
+          const seat = visualBox(contextRow, disclosure)
+          if (seat === null) return
+          prepareCardOverlay(seat, disclosure)
           queue(seat, {
             kind: 'card', element: seat, before: seat.getBoundingClientRect().height,
             viewport: bottomViewport(target),
@@ -2974,9 +3224,35 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         })
       }
 
+      function onClick(event) {
+        trigger(event.target, event)
+      }
+
+      // Host DisclosureRow headers are div[role=button][tabindex=0], not native
+      // buttons: Enter/Space calls their React toggle directly and never emits
+      // a click. Arm the same animation from a document-capture keydown before
+      // that toggle so keyboard users get exactly the mouse motion.
+      function onKeyDown(event) {
+        if (event.defaultPrevented || event.repeat) return
+        if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return
+        const target = event.target
+        if (!(target instanceof Element)) return
+        if (target.closest('button, summary, a, input, textarea, select') !== null) return
+        const row = target.closest('[data-disclosure-row][role="button"][aria-expanded], [role="button"][aria-expanded]')
+        if (row === null || row.closest('[data-chat-flow-kind], [data-chat-call-id], [data-variant="think"]') === null) return
+        trigger(row, event)
+      }
+
       function dispose() {
         stopFloorPin()
         document.removeEventListener('click', onClick, true)
+        document.removeEventListener('keydown', onKeyDown, true)
+        for (const live of liveCardOverlays.values()) {
+          try { live.animation.cancel() } catch { /* settled */ }
+          live.overlay.remove()
+        }
+        liveCardOverlays.clear()
+        document.querySelectorAll('[data-dsm-card-ghost]').forEach(node => node.remove())
         if (frame !== 0) {
           cancelAnimationFrame(frame)
           frame = 0
@@ -3009,6 +3285,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }
 
       document.addEventListener('click', onClick, true)
+      document.addEventListener('keydown', onKeyDown, true)
       return dispose
     }
 
@@ -3038,6 +3315,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let menuFrame = 0
       let attempts = 0
       let effortTrack = null
+      let hostObserver = null
+      let hostNode = null
       // Menu entrance + row stagger are JS-owned (see markMenu).
       const menuMotion = createMotionEngine()
       let enteredMenu = null
@@ -3108,7 +3387,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           duration: 230 * scale,
           easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
           fill: 'none',
-        }, () => { menu.style.removeProperty('transform-origin') })
+        }, () => { menu.style.removeProperty('transform-origin') }, { fade: false })
         const rows = menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')
         let index = 0
         for (const row of rows) {
@@ -3227,6 +3506,30 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (trigger === null && attempts++ < 120) frame = requestAnimationFrame(retry)
       }
 
+      // The composer is remounted when leaving the conversation for plugins and
+      // when returning from it. A document click used to be the only rebind,
+      // leaving hover/press/chevron CSS and host-initiated label changes dead
+      // until the first click. Observe the current main outlet so the new
+      // trigger is marked in the commit that mounts it, before paint.
+      function watchHost() {
+        const host = document.querySelector('[data-slot="main"]') ?? document.body
+        if (host === null || host === hostNode) return
+        if (hostObserver !== null) hostObserver.disconnect()
+        hostNode = host
+        hostObserver = new MutationObserver(() => {
+          if (trigger !== null && trigger.isConnected) {
+            if (!trigger.hasAttribute('data-dsm-model-trigger')) sync()
+            return
+          }
+          const existing = document.querySelector(SLOT_TRIGGER) ?? document.querySelector(CARD_TRIGGER)
+          if (existing !== trigger) {
+            attempts = 0
+            sync()
+          }
+        })
+        hostObserver.observe(host, { childList: true, subtree: true })
+      }
+
       const onClick = () => {
         // Full lookups only when the trigger is gone; the label and expansion
         // observers already cover everything else. This keeps a global query
@@ -3237,9 +3540,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       document.addEventListener('click', onClick, true)
       frame = requestAnimationFrame(retry)
+      watchHost()
       sync()
       return () => {
         document.removeEventListener('click', onClick, true)
+        if (hostObserver !== null) hostObserver.disconnect()
+        hostObserver = null
+        hostNode = null
         if (frame !== 0) cancelAnimationFrame(frame)
         if (menuFrame !== 0) cancelAnimationFrame(menuFrame)
         if (labelObserver !== null) labelObserver.disconnect()
@@ -3358,7 +3665,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let attempts = 0
       let animating = null
       let lastHeight = 0
-      let hadApproval = false
+      let hadApprovalKey = null
+      let unsubSignal = null
 
       function resetSeat() {
         if (seat === null) return
@@ -3371,28 +3679,40 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (seat === null || !seat.isConnected) return
         if (reduce !== null && reduce.matches) return
         if (motionOff() || chatOff()) return
+        // Capture where the seat is visibly sitting before releasing the old
+        // WAAPI. Cancelling first and then reading lastHeight retargeted an
+        // interrupted morph to the stale pre-animation baseline and snapped.
+        const live = animating !== null ? seat.getBoundingClientRect().height : lastHeight
         if (animating !== null) {
-          try { animating.cancel() } catch { /* already settled */ }
+          const previous = animating
           animating = null
+          try { previous.cancel() } catch { /* already settled */ }
         }
         resetSeat()
         const to = seat.getBoundingClientRect().height
-        const from = lastHeight
+        const from = live
         // A height jump under ~2px needs no motion; just resync the baseline.
         if (!(from > 0) || Math.abs(to - from) < 2) {
           lastHeight = to
           return
         }
         lastHeight = to
+        const fadeIn = () => {
+          // Never put opacity on the glass composer card: opacity below 1
+          // disables its backdrop-filter for the whole fade. The approval card
+          // is not glass, so its incoming content keeps the fade.
+          const glass = incoming.matches('[data-composer-card]') || incoming.closest('[data-composer-card]') !== null
+          incoming.animate(
+            glass ? [{ translate: '0 4px' }, { translate: '0 0' }] : [{ opacity: 0 }, { opacity: 1 }],
+            { duration: 200, easing: EASE, fill: 'none' },
+          )
+        }
         // Growing the seat is safe: it is sticky and bottom-anchored, so it
         // lifts over the transcript instead of moving it. Shrinking it removes
         // scroll content and would clamp a reader parked at the floor, so the
-        // close direction only cross-fades and lets the layout settle itself.
+        // close direction only eases the incoming content and lets layout settle.
         if (to < from) {
-          incoming.animate(
-            [{ opacity: 0 }, { opacity: 1 }],
-            { duration: 200, easing: EASE, fill: 'none' },
-          )
+          fadeIn()
           return
         }
         // Bottom-align the incoming card while the seat is shorter than it, so
@@ -3400,10 +3720,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         seat.style.overflow = 'hidden'
         seat.style.justifyContent = 'flex-end'
         seat.style.height = `${from}px`
-        incoming.animate(
-          [{ opacity: 0 }, { opacity: 1 }],
-          { duration: 200, easing: EASE, fill: 'none' },
-        )
+        fadeIn()
         const animation = safeAnimate(seat,
           [{ height: `${from}px` }, { height: `${to}px` }],
           { duration: 220, easing: EASE, fill: 'forwards' },
@@ -3449,14 +3766,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         sizeObserver.observe(next)
         observer = new MutationObserver(() => {
           const approval = next.querySelector('[data-approval-key]')
-          const hasApproval = approval !== null
+          const key = approval === null ? null : (approval.getAttribute('data-approval-key') ?? '')
           // Only the approval boundary animates: a composer remount for any
-          // other reason (session switch) must not morph.
-          if (hasApproval === hadApproval) {
-            hadApproval = hasApproval
-            return
-          }
-          hadApproval = hasApproval
+          // other reason (session switch) must not morph. Comparing the key
+          // instead of a boolean catches approval → approval replacements.
+          if (key === hadApprovalKey) return
+          hadApprovalKey = key
           const incoming = approval ?? next.querySelector('[data-composer-card]')
           if (incoming === null) return
           // Same microtask checkpoint, not the next task.
@@ -3471,7 +3786,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           afterTask(() => { morph(incoming) })
         })
         observer.observe(next, { childList: true, subtree: true })
-        hadApproval = next.querySelector('[data-approval-key]') !== null
+        hadApprovalKey = next.querySelector('[data-approval-key]')?.getAttribute('data-approval-key') ?? null
       }
 
       // Swapping sessions replaces the seat; rebind on the next interaction.
@@ -3480,10 +3795,20 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }
 
       document.addEventListener('click', onClick, true)
+      unsubSignal = transcriptSignal.subscribe(() => {
+        // Session-switch remounts the seat. Rebind in the switch commit, not
+        // on the reader's next click.
+        if (seat === null || !seat.isConnected) {
+          attempts = 1
+          bind()
+        }
+      })
       attempts = 1
       frame = requestAnimationFrame(bind)
       return () => {
         document.removeEventListener('click', onClick, true)
+        if (unsubSignal !== null) unsubSignal()
+        unsubSignal = null
         if (frame !== 0) cancelAnimationFrame(frame)
         if (animating !== null) {
           try { animating.cancel() } catch { /* already settled */ }
@@ -3495,6 +3820,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         seat = null
         observer = null
         sizeObserver = null
+        hadApprovalKey = null
       }
     }
 
@@ -3516,6 +3842,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let observer = null
       let frame = 0
       let attempts = 0
+      let unsubSignal = null
 
       let published = -1
       function publish() {
@@ -3552,10 +3879,16 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }
 
       document.addEventListener('click', onClick, true)
+      unsubSignal = transcriptSignal.subscribe(() => {
+        attempts = 1
+        bind()
+      })
       attempts = 1
       frame = requestAnimationFrame(bind)
       return () => {
         document.removeEventListener('click', onClick, true)
+        if (unsubSignal !== null) unsubSignal()
+        unsubSignal = null
         if (frame !== 0) cancelAnimationFrame(frame)
         if (observer !== null) observer.disconnect()
         published = -1
@@ -3594,7 +3927,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         return () => {}
       }
       const reduce = reducedMotionQuery()
-      const SELECTOR = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [role="tooltip"]'
+      const SELECTOR = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [role="tooltip"], [data-menu-popup]'
       const engine = createMotionEngine()
       /** Surfaces already entered (or already on screen when we bound). */
       const entered = new WeakSet()
@@ -3604,7 +3937,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        * WeakSet cannot see the new node, so a rect/time window stops the same
        * card from playing its entrance twice.
        */
-      let lastSurface = { rect: null, at: 0 }
+      let lastSurface = { rect: null, at: 0, key: '' }
 
       const off = () => motionOff() || overlaysOff() || isReduced(reduce)
 
@@ -3614,6 +3947,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function recentlyPlayed(element) {
         if (lastSurface.rect === null || performance.now() - lastSurface.at > 500) return false
+        const key = element.getAttribute('role') ?? (element.hasAttribute('data-menu-popup') ? 'menu-popup' : element.tagName)
+        if (key !== lastSurface.key) return false
         try {
           const rect = element.getBoundingClientRect()
           const previous = lastSurface.rect
@@ -3629,7 +3964,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // The dropdown owns its staggered entrance. Its marker may not be set
         // yet when the portal mounts, so the anchor variable is checked too.
         if (element.closest('[data-dsm-model-menu]') !== null) return
-        if (element.matches('[role="menu"]')
+        if ((element.matches('[role="menu"]') || element.matches('[data-menu-popup]'))
           && element.closest('[style*="--dsh-model-anchor"]') !== null) return
         // Never stack on top of an animation another layer already owns. The
         // check is cheap here (only portaled surfaces, not transcript rows).
@@ -3638,7 +3973,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           if (getComputedStyle(element).animationName !== 'none') return
         } catch { /* style unavailable */ }
         if (recentlyPlayed(element)) return
-        try { lastSurface = { rect: element.getBoundingClientRect(), at: performance.now() } } catch { /* ignore */ }
+        try {
+          lastSurface = {
+            rect: element.getBoundingClientRect(),
+            at: performance.now(),
+            key: element.getAttribute('role') ?? (element.hasAttribute('data-menu-popup') ? 'menu-popup' : element.tagName),
+          }
+        } catch { /* ignore */ }
         if (element.matches('[role="tooltip"]')) {
           engine.enter(element, { translate: '0 4px' },
             options(120, 'cubic-bezier(0.32, 0.72, 0, 1)'), undefined, { fade: false })
@@ -3722,7 +4063,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       // search box: that variant renders no role at all, so a role-only list
       // left every searchable dropdown (the sidebar's More among them) with no
       // exit frame while the plain ones had one.
-      const OVERLAY = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], '
+      const OVERLAY = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [role="tooltip"], '
         + '[data-menu-popup], [data-dsm-model-menu]'
       const ghosts = new Set()
       const panelMotion = createMotionEngine()
@@ -3750,11 +4091,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }
 
       /** The active right-hand page behind the keyed main outlet. */
-      function mainPanel() {
-        const outlet = document.querySelector('[data-slot="main"]')
-        return outlet === null ? null : outlet.firstElementChild
-      }
-
       function enterPanel(element) {
         if (element === null || motionOff() || overlaysOff() || (reduce !== null && reduce.matches)) return
         const scale = motionScale()
@@ -3765,28 +4101,99 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         )
       }
 
-      let panelFrame = 0
-      function schedulePanelSwitch() {
-        if (panelFrame !== 0) return
-        const before = mainPanel()
-        if (before === null) return
-        const rect = before.getBoundingClientRect()
-        panelFrame = requestAnimationFrame(() => {
-          panelFrame = 0
-          const after = mainPanel()
-          if (after === before || after === null) return
-          if (!before.isConnected) ghost(before, rect)
-          enterPanel(after)
-        })
+      /** Lightweight visual snapshot used for the main panel. */
+      function captureBox(element) {
+        const rect = element.getBoundingClientRect()
+        const style = getComputedStyle(element)
+        return {
+          rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+          width: element.offsetWidth || rect.width,
+          height: element.offsetHeight || rect.height,
+          opacity: Number.parseFloat(style.opacity),
+          translate: style.translate === 'none' ? '0 0' : style.translate,
+          scale: style.scale === 'none' ? 1 : style.scale,
+          transform: style.transform === 'none' ? 'none' : style.transform,
+          transformOrigin: style.transformOrigin || '50% 50%',
+        }
       }
 
-      function ghost(source, rectOverride) {
+      /**
+       * Snapshot everything the exit clone must continue from: live opacity /
+       * transform (a rapid close may happen during the entrance), scroll
+       * positions and form values that cloneNode(true) does not carry.
+       */
+      function captureSurface(element) {
+        const snap = captureBox(element)
+        const all = [element, ...element.querySelectorAll('*')]
+        snap.scrolls = all.map(node => ({ top: node.scrollTop, left: node.scrollLeft }))
+        snap.fields = [...element.querySelectorAll('input, textarea, select')].map(node => ({
+          value: node.value,
+          checked: node.checked === true,
+          selectedIndex: node.selectedIndex ?? -1,
+        }))
+        return snap
+      }
+
+      /**
+       * Watch the keyed main outlet itself. A pointerdown-armed rAF fired
+       * before a normal click's commit and missed every quick/normal or
+       * keyboard navigation; the mutation callback runs in the commit task,
+       * before paint, for pointer, keyboard and programmatic switches alike.
+       */
+      let mainOutlet = null
+      let mainEl = null
+      let mainSnapshot = null
+      let mainObserver = null
+      let mainFrame = 0
+      let mainTries = 0
+
+      function bindMain() {
+        mainFrame = 0
+        const outlet = document.querySelector('[data-slot="main"]')
+        if (outlet === null) {
+          if (mainTries++ < 150) mainFrame = requestAnimationFrame(bindMain)
+          return
+        }
+        mainTries = 0
+        if (outlet === mainOutlet && mainObserver !== null) return
+        if (mainObserver !== null) mainObserver.disconnect()
+        mainOutlet = outlet
+        mainEl = outlet.firstElementChild
+        mainSnapshot = mainEl === null ? null : captureBox(mainEl)
+        mainObserver = new MutationObserver(() => {
+          if (mainOutlet === null || !mainOutlet.isConnected) {
+            bindMain()
+            return
+          }
+          const after = mainOutlet.firstElementChild
+          if (after === mainEl) return
+          const before = mainEl
+          const snap = mainSnapshot
+          mainEl = after
+          mainSnapshot = after === null ? null : captureBox(after)
+          if (before !== null && !before.isConnected) ghost(before, snap ?? undefined)
+          enterPanel(after)
+        })
+        mainObserver.observe(outlet, { childList: true })
+      }
+
+      function refreshMainSnapshot() {
+        if (mainEl !== null && mainEl.isConnected) mainSnapshot = captureBox(mainEl)
+      }
+
+      function ghost(source, snapshot) {
         if (document.documentElement.dataset.dsmMotion === 'off') return
-        if (overlaysOff()) return
         if (reduce !== null && reduce.matches) return
+        const isModel = source.matches('[data-dsm-model-menu]')
+          || source.closest?.('[data-dsm-model-menu]') !== null
+        // The model dropdown follows its own zone for both entrance and exit;
+        // generic overlays (including tooltips) follow the overlays switch.
+        if (isModel) { if (modelOff()) return }
+        else if (overlaysOff()) return
         if (source.hasAttribute('data-dsm-ghost') || ghosts.has(source)) return
-        if (!source.isConnected && rectOverride === undefined) return
-        const rect = rectOverride ?? source.getBoundingClientRect()
+        const snap = snapshot ?? (source.isConnected ? captureSurface(source) : null)
+        if (snap === null) return
+        const rect = snap.rect
         if (rect.width < 8 || rect.height < 8) return
         // Large panels (whole conversation pages) are too costly to deep-clone;
         // skip the exit frame instead of stuttering. Applies also to the
@@ -3806,23 +4213,54 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         clone.setAttribute('aria-hidden', 'true')
         clone.setAttribute('inert', '')
         clone.setAttribute('data-dsm-ghost', '')
+        const sx = snap.width > 0 ? rect.width / snap.width : 1
+        const sy = snap.height > 0 ? rect.height / snap.height : 1
+        // Place the fixed clone at the untransformed layout box, then start the
+        // exit from the live computed opacity/translate/scale. The old code
+        // placed it at the transformed bounding rect and reset the transform
+        // to identity, visibly brightening and resizing a mid-entrance menu.
+        const layoutLeft = rect.left - (snap.width - rect.width) / 2
+        const layoutTop = rect.top - (snap.height - rect.height) / 2
         Object.assign(clone.style, {
           position: 'fixed',
-          left: `${rect.left}px`,
-          top: `${rect.top}px`,
-          width: `${rect.width}px`,
-          height: `${rect.height}px`,
+          left: `${layoutLeft}px`,
+          top: `${layoutTop}px`,
+          width: `${snap.width}px`,
+          height: `${snap.height}px`,
           margin: '0',
           zIndex: '1199',
           pointerEvents: 'none',
           animation: 'none',
-          transformOrigin: '50% 100%',
+          transformOrigin: snap.transformOrigin,
         })
+        if (snap.fields !== undefined) {
+          const fields = clone.querySelectorAll('input, textarea, select')
+          for (let i = 0; i < fields.length && i < snap.fields.length; i += 1) {
+            const field = fields[i]
+            const saved = snap.fields[i]
+            if (field.tagName === 'SELECT') field.selectedIndex = saved.selectedIndex
+            else field.value = saved.value
+            if (field.type === 'checkbox' || field.type === 'radio') field.checked = saved.checked
+          }
+        }
         document.body.append(clone)
+        if (snap.scrolls !== undefined) {
+          const nodes = [clone, ...clone.querySelectorAll('*')]
+          for (let i = 0; i < nodes.length && i < snap.scrolls.length; i += 1) {
+            nodes[i].scrollTop = snap.scrolls[i].top
+            nodes[i].scrollLeft = snap.scrolls[i].left
+          }
+        }
         ghosts.add(clone)
+        const start = {
+          opacity: Number.isFinite(snap.opacity) ? snap.opacity : 1,
+          translate: snap.translate,
+          scale: snap.scale,
+          transform: snap.transform,
+        }
         const animation = safeAnimate(
           clone,
-          [{ opacity: 1, translate: '0 0', scale: 1 }, { opacity: 0, translate: '0 6px', scale: 0.98 }],
+          [start, { opacity: 0, translate: '0 6px', scale: 0.98, transform: 'none' }],
           { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
         )
         if (animation === null) {
@@ -3856,38 +4294,66 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       const pending = new Map()
       const PENDING_MS = 700
 
-      /** Remember every surface on screen while the gesture is still unresolved. */
-      function rememberSurfaces() {
+      function rememberOverlay(element) {
+        if (element.hasAttribute('data-dsm-ghost') || element.hasAttribute('inert')) return
+        pending.set(element, { snapshot: captureSurface(element), at: performance.now() })
+      }
+
+      function prunePending() {
         const now = performance.now()
         for (const [element, entry] of pending) {
-          if (now - entry.at > PENDING_MS) pending.delete(element)
-        }
-        for (const element of visibleOverlays()) {
-          if (!pending.has(element)) {
-            pending.set(element, { rect: element.getBoundingClientRect(), at: now })
-          }
+          if (now - entry.at > PENDING_MS || !element.isConnected) pending.delete(element)
         }
       }
 
-      /** Clone a remembered surface the moment it is removed, and only then. */
-      function flushPending() {
-        for (const [element, entry] of [...pending]) {
-          if (element.isConnected) continue
-          pending.delete(element)
-          ghost(element, entry.rect)
+      /** Remember every surface on screen while the gesture is still unresolved. */
+      function rememberSurfaces() {
+        for (const element of visibleOverlays()) rememberOverlay(element)
+        if (pending.size > 0) {
+          const now = performance.now()
+          for (const [element, entry] of pending) {
+            if (now - entry.at > PENDING_MS) pending.delete(element)
+          }
         }
       }
 
       // Removal, not the press, is the signal. A dialog that ignores an outside
       // press, a menu that stays open after a pick, and a drilled pane that only
-      // changed panes are all still connected here and cost nothing.
+      // changed panes are all still connected here and cost nothing. Added
+      // overlays are remembered here too, so a hover tooltip (no pointerdown)
+      // and a searchable menu still get a faithful exit frame.
       const removal = new MutationObserver(records => {
-        if (pending.size === 0) return
         for (const record of records) {
-          if (record.removedNodes.length === 0) continue
-          flushPending()
-          return
+          for (const node of record.addedNodes) {
+            if (node.nodeType !== 1) continue
+            if (typeof node.matches === 'function' && node.matches(OVERLAY)) {
+              rememberOverlay(node)
+              continue
+            }
+            // Do not deep-scan every transcript/composer subtree on every
+            // streaming batch. Portaled overlays live outside the main view
+            // (typically a body-level wrapper); scanning the conversation
+            // commit here made the send frame tens of milliseconds heavier.
+            const insideMain = typeof node.closest === 'function'
+              && node.closest('[data-slot="main"], [data-composer-card]') !== null
+            if (!insideMain && typeof node.querySelectorAll === 'function') {
+              for (const element of node.querySelectorAll(OVERLAY)) rememberOverlay(element)
+            }
+          }
+          for (const node of record.removedNodes) {
+            if (node.nodeType !== 1) continue
+            const candidates = typeof node.matches === 'function' && node.matches(OVERLAY)
+              ? [node]
+              : [...(node.querySelectorAll?.(OVERLAY) ?? [])]
+            for (const element of candidates) {
+              const entry = pending.get(element)
+              if (entry === undefined) continue
+              pending.delete(element)
+              ghost(element, entry.snapshot)
+            }
+          }
         }
+        if (pending.size > 0) prunePending()
       })
 
       function onPointerDown(event) {
@@ -3895,35 +4361,47 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (!(target instanceof Element)) return
         // Every surface on screen may be about to leave; the observer decides.
         rememberSurfaces()
-        // Switching the right-hand page from the left column: snapshot the
-        // leaving panel, then ease the arriving one in. The panel is replaced
-        // rather than removed, so a removal never fires for it.
-        if (target.closest('[data-slot="sidebar"]') !== null) schedulePanelSwitch()
+        refreshMainSnapshot()
         const trigger = target.closest('button, [role="button"], a')
         if (trigger === null) return
         const label = `${trigger.getAttribute('aria-label') ?? ''} ${trigger.getAttribute('title') ?? ''} ${trigger.textContent ?? ''}`
-        if (!/settings|设置/i.test(label)) return
+        if (!/settings|设置|設定/i.test(label)) return
         const panel = settingsPanel()
-        if (panel !== null) ghost(panel)
+        if (panel !== null) ghost(panel, captureSurface(panel))
       }
 
       function onKeyDown(event) {
-        if (event.key !== 'Escape') return
-        // Escape either backs a drilled pane out or closes; the removal observer
-        // tells the two apart, so nothing is cloned on the keypress itself.
+        if (event.key !== 'Escape' && event.key !== 'Enter' && event.key !== ' ') return
         rememberSurfaces()
+        refreshMainSnapshot()
+      }
+
+      function onClickCapture() {
+        // The click capture runs after pointerdown but still before the host's
+        // React handler, so this is the closest pre-removal state a clone can
+        // capture (and covers programmatic/keyboard clicks with no pointerdown).
+        rememberSurfaces()
+        refreshMainSnapshot()
       }
 
       document.addEventListener('pointerdown', onPointerDown, true)
+      document.addEventListener('click', onClickCapture, true)
       document.addEventListener('keydown', onKeyDown, true)
+      bindMain()
       removal.observe(document.body, { childList: true, subtree: true })
       return () => {
         document.removeEventListener('pointerdown', onPointerDown, true)
+        document.removeEventListener('click', onClickCapture, true)
         document.removeEventListener('keydown', onKeyDown, true)
         removal.disconnect()
+        if (mainObserver !== null) mainObserver.disconnect()
+        if (mainFrame !== 0) cancelAnimationFrame(mainFrame)
+        mainObserver = null
+        mainFrame = 0
+        mainOutlet = null
+        mainEl = null
+        mainSnapshot = null
         pending.clear()
-        if (panelFrame !== 0) cancelAnimationFrame(panelFrame)
-        panelFrame = 0
         panelMotion.dispose()
         for (const clone of ghosts) clone.remove()
         ghosts.clear()
@@ -3953,10 +4431,18 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (!panel.isConnected) return
         if (motionOff() || chatOff()) return
         if (isReduced(reduce)) return
+        // If an older height animation is still running, its fill owns the
+        // current visual height: capture that live value, retire the old owner,
+        // then measure the new natural target. Without an older animation the
+        // current rect is already the post-commit target, so the click-time
+        // `before` is the correct start of this first toggle.
+        const running = panelHeightAnims.has(panel)
+        const live = running ? panel.getBoundingClientRect().height : before
+        cancelPanelHeight(panel)
         const after = panel.getBoundingClientRect().height
-        if (Math.abs(after - before) < 1 || after < 1) return
+        if (Math.abs(after - live) < 1 || after < 1) return
         activePanel = panel
-        animatePanelHeight(panel, before, after, 330)
+        animatePanelHeight(panel, live, after, 330)
       }
 
       function onClick(event) {
@@ -3996,9 +4482,23 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let activeZone = null
 
       function zone() {
-        return document.querySelector('[data-slot="conversation.input.dock"]')
+        const slot = document.querySelector('[data-slot="conversation.input.dock"]')
           ?? document.querySelector('[data-slot="conversation.composer.bar"]')?.previousElementSibling
           ?? null
+        if (slot === null) return null
+        if (getComputedStyle(slot).display !== 'contents') return slot
+        // Slot wrappers are display: contents (0×0). Animate a real laid-out
+        // descendant when the dock has one; if it is empty the caller sees no
+        // height change and correctly does nothing.
+        for (const child of slot.children) {
+          const display = getComputedStyle(child).display
+          if (display !== 'contents' && child.getBoundingClientRect().height > 0.5) return child
+          for (const inner of child.querySelectorAll('*')) {
+            const rect = inner.getBoundingClientRect()
+            if (rect.height > 0.5 && getComputedStyle(inner).display !== 'contents') return inner
+          }
+        }
+        return slot
       }
 
       function flush() {
@@ -4009,10 +4509,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (!element.isConnected) return
         if (motionOff() || chatOff()) return
         if (isReduced(reduce)) return
+        const running = panelHeightAnims.has(element)
+        const live = running ? element.getBoundingClientRect().height : before
+        cancelPanelHeight(element)
         const after = element.getBoundingClientRect().height
-        if (Math.abs(after - before) < 1 || after < 1) return
+        if (Math.abs(after - live) < 1 || after < 1) return
         activeZone = element
-        animatePanelHeight(element, before, after, 330)
+        animatePanelHeight(element, live, after, 330)
       }
 
       function onClick(event) {
@@ -4024,7 +4527,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (element === null) return
         const before = element.getBoundingClientRect().height
         if (before < 1 && element.childElementCount === 0) return
-        pending = { element, before }
+        pending = { element, before: element.getBoundingClientRect().height }
         if (frame === 0) frame = requestAnimationFrame(flush)
       }
 
@@ -4066,7 +4569,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         return outermost
       }
 
-      function animateScroll(element, from, to) {
+      function animateScroll(element, from) {
         cancelFollowGlide()
         viewportGlideActive = true
         const start = performance.now()
@@ -4074,7 +4577,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const step = now => {
           const t = Math.min(1, (now - start) / duration)
           const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
-          setScrollTopNow(element, from + (to - from) * eased)
+          // Streaming can grow the floor while we glide; always aim at the
+          // floor that exists on this frame, never the one captured at click.
+          const floor = Math.max(0, element.scrollHeight - element.clientHeight)
+          setScrollTopNow(element, from + (floor - from) * eased)
           if (t < 1) cancel = requestAnimationFrame(step)
           else {
             cancel = null
@@ -4098,13 +4604,25 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         }
       }
 
+      function onScrollKey(event) {
+        if (cancel === null) return
+        if (!['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '].includes(event.key)) return
+        const target = event.target
+        if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]') !== null) return
+        stop()
+      }
+
+      function onGesture() {
+        if (cancel !== null) stop()
+      }
+
       function onClick(event) {
         const target = event.target
         if (!(target instanceof Element)) return
         const button = target.closest('button[aria-label]')
         if (button === null) return
         const label = button.getAttribute('aria-label') ?? ''
-        if (!/底部|bottom/i.test(label)) return
+        if (!isBottomLabel(label)) return
         if (button.closest('[data-conversation-scroll], [data-slot="conversation.chat.flow"]') === null) return
         if (synthetic.has(button)) {
           synthetic.delete(button)
@@ -4121,7 +4639,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         event.stopPropagation()
         stop()
         holdViewport(460)
-        animateScroll(scroller, scrollTopNow(scroller), targetTop)
+        animateScroll(scroller, scrollTopNow(scroller))
         resend = window.setTimeout(() => {
           resend = 0
           // The button may have unmounted during the glide; a click on a
@@ -4136,10 +4654,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       document.addEventListener('click', onClick, true)
       document.addEventListener('wheel', stop, { capture: true, passive: true })
       document.addEventListener('touchstart', stop, { capture: true, passive: true })
+      document.addEventListener('pointerdown', onGesture, true)
+      document.addEventListener('keydown', onScrollKey, true)
       return () => {
         document.removeEventListener('click', onClick, true)
         document.removeEventListener('wheel', stop, true)
         document.removeEventListener('touchstart', stop, true)
+        document.removeEventListener('pointerdown', onGesture, true)
+        document.removeEventListener('keydown', onScrollKey, true)
         stop()
         if (resend !== 0) clearTimeout(resend)
       }
@@ -4178,6 +4700,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       const off = () => motionOff() || chatOff() || isReduced(reduce)
       const ime = createImeGuard()
       let flowObserver = null
+      let gateObserver = null
+      let onReduceChange = null
       let flowFrame = 0
       let flowTries = 0
       let boundFlowEl = null
@@ -4314,6 +4838,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const ended = stage.items.get(element)
         if (ended !== undefined && DIAG.enabled) diagPush('stage.end', { t: Math.round(ended.total), r: Math.round(ended.revealed) })
         stage.items.delete(element)
+        stage.dirty.delete(element)
+        stage.queued.delete(element)
+        stage.tail.delete(element)
         // The gap was released at its natural value before this point; the
         // inline copy goes so the host's own rule owns it again. Dropped while
         // the marker (and with it `transition: none`) is still on the row, so no
@@ -4388,8 +4915,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const height = row.getBoundingClientRect().height
         const total = Math.max(height, row.scrollHeight)
         // A fresh row is about to play from zero through the queue; adopting
-        // it here would skip that entrance. Only already-tall rows qualify.
-        if (height < 80 || total < 12) return
+        // it here would skip that entrance. During a switch window every row
+        // is existing/live content, including a short early streaming row, so
+        // the 80px gate only applies outside that window.
+        const switching = switchAt !== 0 && performance.now() - switchAt < 3000
+        if ((!switching && height < 80) || total < 12) return
         row.setAttribute(STAGED, '')
         row.style.maxHeight = `${height.toFixed(2)}px`
         stageFade(row, 0)
@@ -4424,6 +4954,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const stageDone = PERF.mark('stage:frame')
         let alive = false
         try {
+        if (off()) {
+          // The master/chat/reduced switch can change mid-flight. Release the
+          // clamps and stop this loop now instead of finishing the timeline
+          // (or holding the tail) after motion was turned off.
+          stageClearAll()
+          return
+        }
         const dt = stage.lastTs === 0 ? 16 : Math.min(64, Math.max(0, now - stage.lastTs))
         stage.lastTs = now
         // One write per frame, not one per 32ms.
@@ -4478,11 +5015,13 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
               alive = true
             }
             const total = Math.max(item.total, item.revealed)
+            if (!item.fadeOn && total > STAGE_FADE_MIN) item.fadeOn = true
             // The gap is eased on the same pass as the height, so the row's
             // whole vertical contribution grows as one motion (see gapOf).
-            // One rate per pass: `revealRate` is a log and a division, and the
-            // gap and the height are on the same clock anyway.
-            const rate = Math.min(1, Math.max(revealRate(total, stepDt), STAGE_MIN_RATE))
+            // Keep the minimum-rate floor in real time (the old per-frame 0.12
+            // made 120 Hz run twice as fast as 60 Hz).
+            const minRate = 1 - Math.pow(1 - STAGE_MIN_RATE, stepDt / 16.6667)
+            const rate = Math.min(1, Math.max(revealRate(total, stepDt), minRate))
             const gap = item.gap ?? 0
             item.gapShown = (item.gapShown ?? 0) + (gap - (item.gapShown ?? 0)) * rate
             if (Math.abs(gap - item.gapShown) < 0.2) item.gapShown = gap
@@ -4529,7 +5068,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
                   item.enterAt = 0
                 }
               } else {
-                item.revealed = Math.min(total, item.revealed + Math.max(pending * rate, pending * STAGE_MIN_RATE))
+                item.revealed = Math.min(total, item.revealed + pending * rate)
               }
               // Whole pixels: a fractional clamp re-lays-out the row and
               // everything under it on half-pixel boundaries every pass, which
@@ -4565,7 +5104,30 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
                 item.fade = 0
                 stageFade(element, 0)
               }
+              // Let the gap finish converging while held. The old hold branch
+              // stopped the rAF here, leaving e.g. margin-top at 11px instead
+              // of the host's 12px target.
+              const gapTarget = item.gap ?? 0
+              const gapNow = item.gapShown ?? 0
+              if (Math.abs(gapTarget - gapNow) >= 0.2) {
+                item.gapShown = gapNow + (gapTarget - gapNow) * rate
+                const nextGap = `${Math.round(item.gapShown)}px`
+                if (element.style.marginTop !== nextGap) element.style.marginTop = nextGap
+                alive = true
+              } else if (Math.round(gapNow) !== Math.round(gapTarget)) {
+                item.gapShown = gapTarget
+                const nextGap = `${Math.round(gapTarget)}px`
+                if (element.style.marginTop !== nextGap) element.style.marginTop = nextGap
+              }
               stagePayOwed(element, item)
+              continue
+            }
+            // Do not drop the clamp while a recent text/child mutation has not
+            // been measured yet (80ms throttle). It kept a stale, smaller total
+            // and released the row at that height; once measured, growth
+            // continues from live geometry instead of snapping.
+            if (stage.dirty.has(element)) {
+              alive = true
               continue
             }
             // Reached the content height: release the clamp (auto height is the
@@ -4903,6 +5465,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       function stageClearAll() {
         for (const element of [...stage.items.keys()]) stageEnd(element)
         stage.items.clear()
+        stage.dirty.clear()
+        stage.queued.clear()
+        stage.tail.clear()
         if (stage.owed !== null) {
           if (stage.owed.spacer.isConnected) stage.owed.spacer.style.height = `${stage.owed.remaining.toFixed(2)}px`
           releaseResidual = stage.owed.spacer
@@ -5008,6 +5573,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const prep = pendingBridge
         pendingBridge = null
         if (prep === null || scrollEl === null) return
+        PERF.trace('bridge.begin', `base=${prep.base.toFixed(0)} drop=${(lastHeight > 0 ? prep.base - lastHeight : 0).toFixed(0)} pinned=${prep.pinned ? 1 : 0}`)
         const seat = bridgeSeat()
         if (seat === null) return
         const spacer = document.createElement('div')
@@ -5044,7 +5610,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           animated: false,
           /** Frames spent waiting for the collapse before settling anyway. */
           deferred: 0,
-          timer: window.setTimeout(() => finishBridge(false), 1200),
+          timer: window.setTimeout(() => finishBridge(false, true), 1200),
         }
       }
 
@@ -5101,6 +5667,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        * back-to-bottom button.
        */
       function settleAtFloor() {
+        if (off()) return
         if (scrollEl === null || !scrollEl.isConnected) return
         const from = readTop(scrollEl)
         if (floorOf(scrollEl) - from <= 1) return
@@ -5110,6 +5677,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const step = now => {
           settleGlide.frame = 0
           if (scrollEl === null || !scrollEl.isConnected) return
+          if (off()) return
           const progress = Math.min(1, Math.max(0, (now - started) / SEND_GLIDE_MS))
           const eased = progress < 0.5
             ? 4 * progress * progress * progress
@@ -5139,6 +5707,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           height = panel.getBoundingClientRect().height
         }
         const drop = Math.max(0, bridge.base - height)
+        PERF.trace('bridge.track', `base=${bridge.base.toFixed(0)} h=${height.toFixed(0)} drop=${drop.toFixed(0)} animated=${bridge.animated ? 1 : 0}`)
         if (Math.abs(drop - bridge.drop) < 0.5) return
         bridge.drop = drop
         bridge.spacer.style.height = `${drop}px`
@@ -5190,8 +5759,30 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         return false
       }
 
+      /**
+       * Pay the bridge back immediately when the landed row is not owned by
+       * the stage (motion off/reduced, or a host-owned row). The row is
+       * already at full height in these modes, so waiting for the 40ms finish
+       * timer let the spacer paint for extra frames and then disappear in one
+       * jump. Updating rowHeight here also covers an initially empty row that
+       * filled in a later commit.
+       */
+      function payUnstagedBridgeNow() {
+        if (bridge === null || !bridge.landed || bridge.rowEl === null || !bridge.rowEl.isConnected) return
+        const row = bridge.rowEl
+        if (row.hasAttribute(STAGED)) return
+        const rect = row.getBoundingClientRect()
+        if (!(rect.height > 0.5)) return
+        const style = getComputedStyle(row)
+        bridge.rowHeight = rect.height
+          + (Number.parseFloat(style.marginTop) || 0)
+          + (Number.parseFloat(style.marginBottom) || 0)
+        PERF.trace('bridge.pay', `row=${bridge.rowHeight.toFixed(0)} drop=${bridge.drop.toFixed(0)} pinned=${bridge.pinned ? 1 : 0}`)
+        finishBridge(true)
+      }
+
       /** Phase 3: pay the compensation back, then glide upward once. */
-      function finishBridge(settled) {
+      function finishBridge(settled, expired = false) {
         if (bridge === null) return
         // The collapse still owns the spacer from the pin until its animation
         // settles; paying the reservation back now would count the same drop
@@ -5210,10 +5801,37 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (current.settle !== 0) clearTimeout(current.settle)
         if (current.frame !== 0) cancelAnimationFrame(current.frame)
         bridge = null
+        // A queued/steered message (or an otherwise refused send) never lands
+        // a transcript row. The 1.2s timeout must release the reservation
+        // completely — keeping it as a "residual" left a blank 100px+ gap
+        // above the composer and glided the reader into that gap. Remove it
+        // over 180ms instead of deleting 100px+ in one frame: shrinking the
+        // spacer lets the floor follow smoothly and avoids a clamp jump.
+        if (expired && (current.rowEl === null || !current.rowEl.isConnected)) {
+          if (current.spacer.isConnected) {
+            const spacer = current.spacer
+            const height = spacer.getBoundingClientRect().height
+            const release = height > 0.5 && hasAnimate()
+              ? safeAnimate(spacer, [{ height: `${height.toFixed(2)}px` }, { height: '0px' }], {
+                duration: 180, easing: COLLAPSE_EASE, fill: 'forwards',
+              })
+              : null
+            if (release === null) spacer.remove()
+            else {
+              const done = () => {
+                try { release.cancel() } catch { /* settled */ }
+                spacer.remove()
+              }
+              release.onfinish = done
+              release.oncancel = () => { spacer.remove() }
+            }
+          }
+          return
+        }
         // The reader was parked at the tail and no gesture has taken over since:
         // the send has to end with the new row in view, whatever the host's
         // follow did while the composer was collapsing.
-        if (current.pinned && performance.now() - gestureAt > 400) settleAtFloor()
+        if (current.pinned && !off() && performance.now() - gestureAt > 400) settleAtFloor()
         // Hand the spacer back at the height it already shows, so releasing the
         // animation cannot collapse it for the frame before the payout starts.
         stopSpacerAnim(current)
@@ -5275,22 +5893,66 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        * still runs before the next paint. A blocked send therefore removes the
        * ghost and releases the reservation without a single visible frame.
        */
+      /** Attachment-only drafts are real sends in this host. */
+      function hasComposerAttachment(panel) {
+        const slot = panel.querySelector('[data-slot="conversation.input.attachments"]')
+        if (slot === null) return false
+        const nodes = [slot, ...slot.querySelectorAll('*')]
+        return nodes.some(node => node.getClientRects().length > 0 && (node.children.length === 0 || /IMG|SVG|CANVAS/.test(node.tagName)))
+      }
+
       function fadeText(event) {
-        // Recorded before any early return: the gesture is the claim, even if
-        // this path cannot animate anything.
-        sendSignal.note()
+        // A second gesture while a send already owns the composer (focused
+        // Send + Enter, double click, held repeat) must not start a second
+        // ghost, pin or reservation. One accepted send has one timeline.
+        // A second gesture in the same task (before confirm consumed the
+        // reservation) would otherwise allocate two ghosts for one send.
+        // Later sends are gated by the empty-draft check, and focused non-editor
+        // controls no longer enter this path at all.
+        if (pendingBridge !== null) return
         const panel = card()
         if (panel === null) return
         const editor = panel.querySelector('[contenteditable="true"]')
         if (editor === null) return
         const text = PERF.time('enter:text', () => (editor.textContent ?? '').trim())
-        if (text === '') return
+        const hasText = text !== ''
+        if (!hasText && !hasComposerAttachment(panel)) return
+        // A message sent while a turn is already live is queued/steered by the
+        // host, not echoed into the transcript. Running the send bridge there
+        // pinned the composer against the host's own collapse and left the
+        // viewport 112px below/above the wrong floor. Leave queue/steer to the
+        // host; the normal one-turn timeline starts only when idle.
+        if (document.querySelector('[data-chat-running]') !== null
+          || document.querySelector('[data-holding]') !== null
+          || [...document.querySelectorAll('[data-composer-card] button[aria-label]')]
+            .some(button => isStopLabel(button.getAttribute('aria-label') ?? ''))) return
+        // With motion/chat/reduced off and a non-keep send policy, the host
+        // owns the instant collapse/follow. Running the bridge here only
+        // inflated the floor with a spacer and then removed it a frame later.
+        // `keep` is a position policy and still gets the geometry hold below.
+        if (off() && sendScrollMode() !== 'keep') return
+        // A new send owns its rows as live content even if a session switch
+        // happened moments earlier (for example opening a new chat then sending
+        // immediately). Do not let the switch-history guard swallow them.
+        switchAt = 0
+        sendSignal.note()
         // Layout compensation runs regardless of the motion switches: it is
         // geometry, not an animation. Without it the collapse drags the
         // transcript down even when every animation is turned off.
-        PERF.time('enter:prepare-bridge', () => prepareBridge())
+        // Stop any in-flight growth/collapse first so prepareBridge records the
+        // real current pre-send height, not a stale animation target.
         PERF.time('enter:cancel-height', () => cancelCardHeight())
+        PERF.time('enter:prepare-bridge', () => prepareBridge())
         if (off()) {
+          // Keep is a position policy, not motion: install its scrollTop claim
+          // even while every animation is disabled. beginSendView reduces
+          // smooth to the host's instant jump and leaves instant alone.
+          // Hold the pre-send port height across the host commit, then put the
+          // compensating spacer in BEFORE releasing it. Animating from an RO
+          // that fires after the host has already collapsed let the viewport
+          // jump down and up under reduced motion.
+          pinComposerForSend(panel)
+          beginSendView()
           // Keep the reservation: the collapse still clamps the viewport even
           // with every animation off. It settles when the row lands (or on the
           // timeout) and only the upward glide is skipped.
@@ -5300,15 +5962,41 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           // which `turnActive()` reads as "a send is in flight".
           const settle = () => {
             try {
-              if (event !== undefined && event.defaultPrevented) { pendingBridge = null; return }
+              if (event !== undefined && event.defaultPrevented) {
+                pendingBridge = null
+                releaseComposerPin()
+                endSendView(true)
+                return
+              }
               beginBridge()
+              startOffCollapseWhenClear(panel)
             } catch {
               pendingBridge = null
+              releaseComposerPin()
             }
           }
           if (event === undefined) settle()
           else if (typeof queueMicrotask === 'function') queueMicrotask(settle)
           else Promise.resolve().then(settle)
+          return
+        }
+        if (!hasText) {
+          // Attachment-only send: no text ghost, but the viewport claim and
+          // bridge still belong to the gesture.
+          markLive()
+          const confirmOnly = () => {
+            if (event !== undefined && event.defaultPrevented) {
+              pendingBridge = null
+              endSendView(true)
+              return
+            }
+            if (DIAG.enabled) diagStartSend()
+            beginSendView()
+            beginBridge()
+          }
+          if (event === undefined) confirmOnly()
+          else if (typeof queueMicrotask === 'function') queueMicrotask(confirmOnly)
+          else Promise.resolve().then(confirmOnly)
           return
         }
         PERF.read('enter:rect')
@@ -5317,6 +6005,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // it later, after the ghost was appended to the body, forced a full
         // transcript layout and cost ~34ms.
         const editorRectAtSend = PERF.time('enter:editor-rect', () => editor.getBoundingClientRect())
+        const editorStyleAtSend = getComputedStyle(editor)
         // Hold the pre-send height across the host commit, so the collapse has
         // something real to animate from instead of popping back up.
         PERF.time('enter:pin-composer', () => pinComposerForSend(panel))
@@ -5350,12 +6039,31 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         clone.setAttribute('inert', '')
         Object.assign(clone.style, {
           position: 'absolute',
+          left: `${editorRectAtSend.left - cardRect.left}px`,
+          top: `${editorRectAtSend.top - cardRect.top}px`,
+          width: `${editorRectAtSend.width}px`,
           margin: '0',
           pointerEvents: 'none',
-          whiteSpace: 'inherit',
-          wordBreak: 'inherit',
-          overflowWrap: 'inherit',
+          boxSizing: editorStyleAtSend.boxSizing,
+          padding: editorStyleAtSend.padding,
+          fontFamily: editorStyleAtSend.fontFamily,
+          fontSize: editorStyleAtSend.fontSize,
+          fontWeight: editorStyleAtSend.fontWeight,
+          fontStyle: editorStyleAtSend.fontStyle,
+          lineHeight: editorStyleAtSend.lineHeight,
+          letterSpacing: editorStyleAtSend.letterSpacing,
+          color: editorStyleAtSend.color,
+          textAlign: editorStyleAtSend.textAlign,
+          textIndent: editorStyleAtSend.textIndent,
+          whiteSpace: editorStyleAtSend.whiteSpace,
+          wordBreak: editorStyleAtSend.wordBreak,
+          overflowWrap: editorStyleAtSend.overflowWrap,
+          direction: editorStyleAtSend.direction,
+          tabSize: editorStyleAtSend.tabSize,
         })
+        // Match the editor's own box height; otherwise the clone's intrinsic
+        // height can differ by a pixel when fonts/subpixel rounding differ.
+        clone.style.minHeight = `${editorRectAtSend.height}px`
         wrapper.append(clone)
         document.body.append(wrapper)
 
@@ -5375,6 +6083,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           let live = true
           let settled = false
           let drift = null
+          let cloneAnimation = null
           /** Declared before `finalize` so its cleanup never hits a TDZ. */
           let setDrop = null
           // One exit door for the send state. Nothing here pins layout: the
@@ -5385,6 +6094,10 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             if (settled) return
             settled = true
             live = false
+            if (cloneAnimation !== null) {
+              try { cloneAnimation.cancel() } catch { /* settled */ }
+              cloneAnimation = null
+            }
             if (drift !== null) { try { drift.cancel() } catch { /* settled */ } drift = null }
             wrapper.remove()
             editor.style.removeProperty('visibility')
@@ -5412,9 +6125,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
               { duration: COLLAPSE_MS, easing: COLLAPSE_EASE, fill: 'forwards' },
             )
           }
-          let animation
           try {
-            animation = clone.animate(
+            cloneAnimation = clone.animate(
               [{ translate: '0 0' }, { translate: `0 -${distance}px` }],
               { duration: 280, easing: COLLAPSE_EASE, fill: 'forwards' },
             )
@@ -5424,8 +6136,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             finalize()
             return null
           }
-          animation.onfinish = () => finalize()
-          animation.oncancel = () => finalize()
+          cloneAnimation.onfinish = () => finalize()
+          cloneAnimation.oncancel = () => finalize()
           return setDrop
           } finally { playDone() }
         }
@@ -5459,6 +6171,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }
 
       let heightAnim = null
+      let heightAnimTarget = null
+      let heightAnimTo = 0
+      let heightShrinkWatch = null
       /** Draft scrollbar sync throttle. */
       let draftSyncedAt = 0
       let draftSyncTimer = 0
@@ -5466,6 +6181,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let turnOpen = false
       let turnIdleTicks = 0
       let lastHeight = 0
+      /** Last natural height of the draft scrollport (not the card). */
+      let lastPortHeight = 0
       /** Draft scrollport pinned for the send collapse (it is the only owner). */
       let composerPin = null
       let composerPinHeight = 0
@@ -5474,6 +6191,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let draftWatchTimer = 0
       /** Frames pending before the collapse starts (see scheduleCollapse). */
       let collapseFrame = 0
+      let offCollapseTries = 0
       /** Moves the send ghost down with the card's top edge; null once it is gone. */
       let collapseDropSetter = null
 
@@ -5498,11 +6216,26 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       function cancelCardHeight() {
         if (collapseFrame !== 0) { cancelAnimationFrame(collapseFrame); collapseFrame = 0 }
         releaseComposerPin()
-        if (heightAnim === null) return
-        try { heightAnim.cancel() } catch { /* already settled */ }
-        heightAnim = null
+        stopHeightAnimation()
         const panel = card()
-        if (panel !== null) lastHeight = panel.getBoundingClientRect().height
+        if (panel !== null) {
+          lastHeight = panel.getBoundingClientRect().height
+          const port = draftScrollport(panel)
+          lastPortHeight = port === panel ? 0 : port.getBoundingClientRect().height
+        }
+      }
+
+      /** Retire the current composer-height WAAPI and clear only its target. */
+      function stopHeightAnimation() {
+        if (heightAnim === null) return
+        const animation = heightAnim
+        const target = heightAnimTarget
+        heightAnim = null
+        heightAnimTarget = null
+        heightAnimTo = 0
+        if (heightShrinkWatch !== null) { heightShrinkWatch.disconnect(); heightShrinkWatch = null }
+        try { animation.cancel() } catch { /* already settled */ }
+        if (target !== null) target.style.removeProperty('height')
       }
 
       /**
@@ -5526,12 +6259,67 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         })
       }
 
+      /**
+       * Geometry-only collapse for motion off / reduced motion. The port is
+       * pinned at its pre-send height across the host commit; on the quiet
+       * frame after it we grow the spacer to the exact drop and release the
+       * pin in one task. No WAAPI, no animated height, no viewport clamp.
+       */
+      function collapseComposerInstantly() {
+        if (composerPin === null) return
+        const port = composerPin
+        const from = composerPinHeight
+        port.style.removeProperty('height')
+        const natural = port.getBoundingClientRect().height
+        if (!(natural > 1 && from > natural + 1)) {
+          // The host has cleared the editor but not yet committed the collapsed
+          // layout. Put the pin back (no frame paints unpinned) and retry next
+          // frame; only release once the natural height actually dropped.
+          port.style.height = `${from.toFixed(2)}px`
+          if (++offCollapseTries <= 120) {
+            collapseFrame = requestAnimationFrame(() => {
+              collapseFrame = 0
+              collapseComposerInstantly()
+            })
+          } else {
+            releaseComposerPin()
+          }
+          return
+        }
+        PERF.trace('composer.collapse.instant', `from=${from.toFixed(0)} natural=${natural.toFixed(0)} bridge=${bridge !== null ? 1 : 0}`)
+        if (bridge !== null) {
+          const drop = from - natural
+          bridge.drop = drop
+          bridge.animated = false
+          if (bridge.spacer.isConnected) bridge.spacer.style.height = `${drop.toFixed(2)}px`
+        }
+        releaseComposerPin()
+      }
+
+      function startOffCollapseWhenClear(panel) {
+        offCollapseTries = 0
+        const editor = panel.querySelector('[contenteditable="true"]')
+        if (editor === null || (editor.textContent ?? '').trim() === '') {
+          scheduleCollapse(panel)
+        } else {
+          watchDraftEmpty(panel)
+        }
+      }
+
       function releaseComposerPin() {
         stopDraftWatch()
         if (composerPin === null) return
-        composerPin.style.removeProperty('height')
+        const port = composerPin
+        port.style.removeProperty('height')
         composerPin = null
         composerPinHeight = 0
+        const panel = card()
+        if (panel !== null) {
+          lastHeight = panel.getBoundingClientRect().height
+          const naturalPort = draftScrollport(panel)
+          lastPortHeight = naturalPort === panel ? 0 : naturalPort.getBoundingClientRect().height
+          syncDraftScrollNow()
+        }
       }
 
       /** Phase 1 of a send: hold the pre-commit height across the commit. */
@@ -5561,6 +6349,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        */
       function collapseComposer(panel) {
         if (composerPin === null) return
+        if (off()) {
+          // Motion was disabled at gesture time (or while the draft was
+          // clearing): run the geometry-only collapse once the host committed
+          // the empty editor. Measuring before that commit saw the old port
+          // height, released the pin too early, and let the viewport jump.
+          collapseComposerInstantly()
+          return
+        }
         const port = composerPin
         const from = composerPinHeight
         // Measure the natural height with the pin lifted, restore it in the same
@@ -5581,6 +6377,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             return
           }
           heightAnim = animation
+          heightAnimTarget = port
           // Companions start only once the card itself is animating, so a
           // refused animation cannot move the reservation or the ghost alone.
           // The spacer grows on the same clock, so the scroll content height
@@ -5595,6 +6392,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
             settled = true
             if (heightAnim !== animation) return
             heightAnim = null
+            heightAnimTarget = null
             releaseComposerPin()
             lastHeight = panel.getBoundingClientRect().height
             try { animation.cancel() } catch { /* already settled */ }
@@ -5657,59 +6455,198 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        *   here forces a full layout of the card on every keystroke that wraps a
        *   line, inside a callback that already ran after layout.
        */
+      /**
+       * Animate the draft scrollport from its previous natural height to the
+       * new one. Only the draft's own growth uses this path; attachments,
+       * notices and toolbar wrapping grow the card without resizing the draft.
+       */
+      function startPortAnimation(port, from, to) {
+        stopHeightAnimation()
+        if (port === null || port === undefined || !port.isConnected || !(to - from > 0.5)) return false
+        const animation = safeAnimate(port,
+          [{ height: `${Math.max(0, from).toFixed(2)}px` }, { height: `${to.toFixed(2)}px` }],
+          { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+        )
+        if (animation === null) return false
+        heightAnim = animation
+        heightAnimTarget = port
+        heightAnimTo = to
+        if (typeof MutationObserver === 'function') {
+          heightShrinkWatch = new MutationObserver(() => {
+            if (heightAnim !== animation) return
+            // Measure the inner grow/content box, not port.scrollHeight: the
+            // active WAAPI height keeps the port's scrollHeight at its old
+            // target while text has already shrunk (or grown), so a check on
+            // the outer port never noticed Ctrl+A/Backspace until the 200ms
+            // animation ended and the card snapped. The inner block has the
+            // real natural content height (52px empty/two lines, 76px three).
+            const contentRoot = port.firstElementChild
+            const contentHeight = contentRoot !== null
+              ? contentRoot.getBoundingClientRect().height
+              : port.scrollHeight
+            const targetHeight = heightAnimTo
+            if (Math.abs(contentHeight - targetHeight) < 0.5) return
+            const panel = card()
+            const livePort = port.getBoundingClientRect().height
+            stopHeightAnimation()
+            if (contentHeight < targetHeight - 0.5) {
+              // Draft shrank/deleted: release to the host's natural layout.
+              lastPortHeight = port.getBoundingClientRect().height
+              if (panel !== null) lastHeight = panel.getBoundingClientRect().height
+              syncDraftScrollNow()
+              return
+            }
+            // More lines landed while the old target was animating: retarget
+            // from the live height to the new natural content height.
+            lastHeight += contentHeight - targetHeight
+            lastPortHeight = contentHeight
+            if (startPortAnimation(port, livePort, contentHeight)) return
+            lastPortHeight = port.getBoundingClientRect().height
+            if (panel !== null) lastHeight = panel.getBoundingClientRect().height
+            syncDraftScrollNow()
+          })
+          heightShrinkWatch.observe(port, { childList: true, subtree: true, characterData: true })
+        }
+        let settled = false
+        const finish = () => {
+          if (settled) return
+          settled = true
+          if (heightAnim !== animation) return
+          heightAnim = null
+          heightAnimTarget = null
+          heightAnimTo = 0
+          if (heightShrinkWatch !== null) { heightShrinkWatch.disconnect(); heightShrinkWatch = null }
+          port.style.removeProperty('height')
+          lastPortHeight = to
+          const panel = card()
+          if (panel !== null) lastHeight = panel.getBoundingClientRect().height
+          syncDraftScrollNow()
+          try { animation.cancel() } catch { /* settled */ }
+        }
+        animation.onfinish = finish
+        animation.oncancel = () => {
+          if (heightAnim !== animation) return
+          heightAnim = null
+          heightAnimTarget = null
+          heightAnimTo = 0
+          if (heightShrinkWatch !== null) { heightShrinkWatch.disconnect(); heightShrinkWatch = null }
+          port.style.removeProperty('height')
+        }
+        return true
+      }
+
+      /**
+       * Ease card growth caused by the draft itself. The previous version
+       * assumed every card growth came from the draft, animated the port to
+       * `natural - delta` even for attachments, ignored shrinks while a growth
+       * animation was running, and never resynced the draft scrollbar at the
+       * end. This tracks the port's own natural height, cancels/retargets from
+       * live geometry on interruption, and always leaves the marker in sync.
+       */
       function easeCardHeight(height) {
         PERF.frame('card:ease')
         const easeDone = PERF.mark('card:ease')
         try {
         const panel = card()
-        if (panel === null || off()) return
+        if (panel === null) return
         // A send owns the scrollport until its collapse settles.
-        if (composerPin !== null || heightAnim !== null) { PERF.trace('composer.ease.skip', 'busy'); return }
+        if (composerPin !== null) { PERF.trace('composer.ease.skip', 'pin'); return }
         const to = typeof height === 'number' && height > 0 ? height : panel.getBoundingClientRect().height
+        const port = draftScrollport(panel)
+        const hasPort = port !== null && port !== panel
+        const naturalPort = hasPort ? port.getBoundingClientRect().height : 0
         const from = lastHeight
+        const previousPort = lastPortHeight
+        const active = heightAnim !== null
+        if (off()) {
+          if (active) stopHeightAnimation()
+          lastHeight = to
+          lastPortHeight = naturalPort
+          syncDraftScrollNow()
+          return
+        }
+        if (active) {
+          // The port animation itself resizes the card every frame, so the
+          // card ResizeObserver fires with intermediate heights while the
+          // natural port target has not changed. `getBoundingClientRect()` on
+          // the port returns the animated intermediate height, so use the
+          // stored animation target plus scrollHeight to tell a self-induced
+          // delivery from real content growth/shrink. Earlier versions either
+          // cancelled on the first delivery or restarted every frame.
+          const activeTarget = heightAnimTarget
+          const livePort = activeTarget !== null && activeTarget.isConnected
+            ? activeTarget.getBoundingClientRect().height
+            : 0
+          const contentHeight = activeTarget !== null && activeTarget.isConnected
+            ? activeTarget.scrollHeight
+            : 0
+          if (to <= from + 0.5 && contentHeight >= heightAnimTo - 0.5) return
+          stopHeightAnimation()
+          const naturalNow = activeTarget !== null && activeTarget.isConnected
+            ? activeTarget.getBoundingClientRect().height
+            : naturalPort
+          if (off()) {
+            lastHeight = to
+            lastPortHeight = naturalNow
+            syncDraftScrollNow()
+            return
+          }
+          if (to < from - 1 || naturalNow < heightAnimTo - 0.5) {
+            // Draft content actually shrank (or the draft target moved down):
+            // drop to the natural layout the host already painted.
+            lastHeight = to
+            lastPortHeight = naturalNow
+            syncDraftScrollNow()
+            return
+          }
+          lastHeight = to
+          lastPortHeight = naturalNow
+          // More lines arrived (or other card content grew): retarget from live
+          // geometry to the new natural port height.
+          if (activeTarget !== null && naturalNow > livePort + 0.5) {
+            PERF.trace('composer.ease.retarget', `${livePort.toFixed(0)}->${naturalNow.toFixed(0)}`)
+            if (!startPortAnimation(activeTarget, livePort, naturalNow)) syncDraftScrollNow()
+            return
+          }
+          syncDraftScrollNow()
+          return
+        }
         lastHeight = to
-        if (Math.abs(to - from) < 2) return
-        // Growth only. A shrink is already painted by the host, so animating it
-        // would have to re-expand the card for the first frame first.
-        if (to < from - 1) { PERF.trace('composer.ease.skip', `shrink ${from.toFixed(0)}->${to.toFixed(0)}`); return }
-        // Grow/shrink only the draft's scrollport so the toolbar under it is
-        // never clipped; the card follows naturally and nothing below jumps.
-        const target = PERF.time('card:ease:scrollport', () => draftScrollport(panel))
-        PERF.read('card:ease:natural')
-        const natural = target.getBoundingClientRect().height
-        // The layout already reached the final size when the observer fires:
-        // start one delta away from it and animate back to the natural height.
-        const begin = Math.max(24, natural - (to - from))
-        PERF.trace('composer.ease', from.toFixed(0) + '->' + to.toFixed(0) + ' begin=' + begin.toFixed(0))
-        heightAnim = safeAnimate(target,
-          [{ height: `${begin}px` }, { height: `${natural}px` }],
-          { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
-        )
-        if (heightAnim === null) return
-        const animation = heightAnim
-        const finish = () => {
-          if (heightAnim !== animation) return
-          heightAnim = null
-          target.style.removeProperty('height')
-          lastHeight = panel.getBoundingClientRect().height
-          try { animation.cancel() } catch { /* settled */ }
-          // One immediate pass: a draft change that landed while this animation
-          // was running (the usual send) converges here instead of waiting for
-          // the next unrelated resize. Deferring it by a frame left the inline
-          // clamp in place for exactly one paint at the new natural height, and
-          // the leftover convergence then had to start by shrinking back to
-          // `begin` — a visible catch-up bounce at the end of the animation.
-          afterTask(() => { if (heightAnim === null) easeCardHeight() })
+        if (Math.abs(to - from) < 2) {
+          lastPortHeight = naturalPort
+          return
         }
-        animation.onfinish = finish
-        animation.oncancel = () => {
-          // Identity check: a superseded animation must not clear the newer
-          // one, and the inline height it pinned must not strand.
-          if (heightAnim !== animation) return
-          heightAnim = null
-          target.style.removeProperty('height')
+        // Shrinks are already painted by the host; animating them would first
+        // re-expand the port, then collapse it (the three-flash effect).
+        if (to < from - 1) {
+          lastPortHeight = naturalPort
+          syncDraftScrollNow()
+          return
         }
+        // The initial bind can happen before the editable/scrollport exists
+        // (hero/empty composer), leaving the last port height at 0. Without a
+        // known draft baseline, do not guess from the card delta: an attachment
+        // growing the card would otherwise squash the draft port to 0px. Input
+        // sync establishes the baseline; the next growth then animates.
+        if (!hasPort || previousPort <= 0 || naturalPort <= previousPort + 0.5) {
+          // The card grew, but not because the draft area grew (attachments,
+          // notices, toolbar wrapping). Leave the draft port alone.
+          lastPortHeight = naturalPort
+          syncDraftScrollNow()
+          return
+        }
+        lastPortHeight = naturalPort
+        PERF.trace('composer.ease', from.toFixed(0) + '->' + to.toFixed(0) + ' port=' + previousPort.toFixed(0) + '->' + naturalPort.toFixed(0))
+        if (!startPortAnimation(port, previousPort, naturalPort)) syncDraftScrollNow()
         } finally { easeDone() }
+      }
+
+      function hasOpenChoicePopup() {
+        for (const element of document.querySelectorAll('[role="menu"], [role="listbox"], [data-menu-popup]')) {
+          if (element.hasAttribute('data-dsm-ghost') || element.hasAttribute('inert')) continue
+          if (element.getClientRects().length > 0) return true
+        }
+        return false
       }
 
       function onInput(event) {
@@ -5734,8 +6671,17 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // A candidate-confirming Enter is the IME's, not a send gesture. Do
         // not arm the send timeline, hide the editor or play the upward ghost.
         if (ime.isIme(event)) return
+        // Only the editor's own Enter is a send gesture. Enter on a focused
+        // model trigger, send/stop button, attachment control or toolbar
+        // button belongs to that control (and a native button emits its click).
+        const editor = target.closest('[contenteditable="true"]')
+        if (editor === null || !panel.contains(editor)) return
         bindCard()
-        if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
+        // Shift+Enter is a newline; Alt+Enter is not a host send gesture.
+        // Ctrl/Cmd+Enter IS the host's accelerated send and must run the same
+        // timeline as plain Enter (previously it collapsed with no bridge).
+        if (event.shiftKey || event.altKey || event.repeat) return
+        if (hasOpenChoicePopup()) return
         // Sampling window: the whole turn, from this gesture until the reply ends.
         PERF.openTurn()
         turnOpen = true
@@ -5759,12 +6705,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const button = target.closest('[data-composer-card] button[aria-label]')
         if (button === null) return
         const label = button.getAttribute('aria-label') ?? ''
-        if (/stop|停止|暂停/i.test(label)) return
-        if (/设置|settings|反馈|feedback/i.test(label)) return
+        if (isStopLabel(label)) return
+        if (!isSendLabel(label)) return
+        if (hasOpenChoicePopup()) return
         // The card may have been remounted (session switch, approval swap)
         // since the last keystroke; rebind before the gesture uses it.
         bindCard()
-        if (!/send|发送|queue|steer|排队|引导/i.test(label)) return
         PERF.openTurn()
         turnOpen = true
         turnIdleTicks = 0
@@ -6066,18 +7012,36 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // A gesture also ends any send-time claim on the viewport, whatever
         // half of it was still running.
         cancelSettleGlide()
-        endSendView(true)
+        endSendView(false)
         if (bridge !== null) finishBridge(false)
+      }
+
+      // Pointerdown on the scrollbar targets the scroller itself; PageUp etc.
+      // target the document. Both are reader takeovers even though they do not
+      // fire wheel/touchstart, so the next glide/settle frame must not overwrite
+      // the reader's new position.
+      function onScrollPointerDown(event) {
+        if (scrollEl !== null && event.target === scrollEl) releaseReveal()
+      }
+
+      function onScrollKey(event) {
+        if (scrollEl === null) return
+        if (!['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '].includes(event.key)) return
+        const target = event.target
+        if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]') !== null) return
+        releaseReveal()
       }
 
       function detachScroller() {
         cancelSettleGlide()
         endSendView(true)
         detachGlide()
+        document.removeEventListener('keydown', onScrollKey, true)
         if (scrollEl === null) return
         scrollEl.removeEventListener('scroll', trackScroll)
         scrollEl.removeEventListener('wheel', releaseReveal)
         scrollEl.removeEventListener('touchstart', releaseReveal)
+        scrollEl.removeEventListener('pointerdown', onScrollPointerDown)
         scrollEl = null
       }
 
@@ -6300,6 +7264,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const step = now => {
           if (sendView !== view || scrollEl === null) { view.frame = 0; return }
           if (!scrollEl.isConnected) { view.frame = 0; endSendView(true); return }
+          if (off()) { view.frame = 0; endSendView(true); return }
           const progress = Math.min(1, Math.max(0, (now - started) / SEND_GLIDE_MS))
           const eased = progress < 0.5
             ? 4 * progress * progress * progress
@@ -6392,7 +7357,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         removeScrollShim()
         // A `keep` that had to refuse a jump may still be one pixel off if the
         // gesture arrived inside the nudge window.
-        if (!quiet && view.mode === 'keep' && view.nudged && scrollEl !== null
+        if (view.mode === 'keep' && view.nudged && scrollEl !== null
           && Math.abs(readTop(scrollEl) - (view.from + 1)) <= 2) {
           writeTop(scrollEl, view.from)
         }
@@ -6407,6 +7372,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         element.addEventListener('scroll', trackScroll, { passive: true })
         element.addEventListener('wheel', releaseReveal, { passive: true })
         element.addEventListener('touchstart', releaseReveal, { passive: true })
+        element.addEventListener('pointerdown', onScrollPointerDown, { passive: true })
+        document.addEventListener('keydown', onScrollKey, true)
       }
 
       function trackScroll() {
@@ -6463,15 +7430,41 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         return resolveConversationScroller()
       }
 
+      /**
+       * The active transcript root. During the hero → conversation commit the
+       * old hero flow and the new conversation flow can briefly both be
+       * connected; querySelector returned the stale first one while React
+       * inserted the rows into the later/active root.
+       */
+      function currentFlow() {
+        const flows = typeof document.querySelectorAll === 'function'
+          ? document.querySelectorAll('[data-slot="conversation.chat.flow"]')
+          : []
+        for (let index = flows.length - 1; index >= 0; index -= 1) {
+          if (flows[index].isConnected) return flows[index]
+        }
+        return typeof document.querySelector === 'function'
+          ? document.querySelector('[data-slot="conversation.chat.flow"]')
+          : null
+      }
+
       function bindFlow() {
         flowFrame = 0
-        const flow = document.querySelector('[data-slot="conversation.chat.flow"]')
+        // Install the root observer before a flow exists. On the hero/new-chat
+        // screen there is no flow node yet; creating the observer only on the
+        // first successful bind happened one frame AFTER the first message
+        // mounted its rows, so every entrance was missed on an idle screen.
+        if (flowObserver === null) {
+          flowObserver = new MutationObserver(records => handleFlowRecords(records))
+          flowObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true })
+        }
+        const flow = currentFlow()
         if (flow === null) {
-          if (flowTries++ < 300) flowFrame = requestAnimationFrame(bindFlow)
+          if (boundFlowEl !== null && !boundFlowEl.isConnected) boundFlowEl = null
           return
         }
         if (flow === boundFlowEl && flowObserver !== null
-          && (scrollEl === null || scrollEl.isConnected)) return
+          && scrollEl !== null && scrollEl.isConnected) return
         const nextScroller = scroller()
         if (nextScroller === null) {
           if (flowTries++ < 300) flowFrame = requestAnimationFrame(bindFlow)
@@ -6481,8 +7474,37 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         boundFlowEl = flow
         attachScroller(nextScroller)
         attachGlide()
-        if (flowObserver !== null) flowObserver.disconnect()
-        flowObserver = new MutationObserver(records => {
+        function handleFlowRecords(records) {
+          // The observer lives on the document root, not on [data-conversation-
+          // scroll] or the flow node: the host replaces both while moving
+          // between the hero screen and a conversation. Attaching to those
+          // nodes left the observer on a detached tree, so the first send after
+          // a short idle missed every row entrance until the 1s watch tick.
+          if (boundFlowEl === null || !boundFlowEl.isConnected || scrollEl === null || !scrollEl.isConnected) bindFlow()
+          let activeFlow = boundFlowEl
+          if (activeFlow === null || !activeFlow.isConnected) return
+          const inFlow = (recordsToFilter, flow) => recordsToFilter.filter(record => {
+            const target = record.target
+            const host = target === null ? null : (target.nodeType === 1 ? target : target.parentElement)
+            if (host !== null && (host === flow || flow.contains(host))) return true
+            if (record.type === 'childList') {
+              for (const node of record.addedNodes) {
+                if (node.nodeType === 1 && (node === flow || node.contains?.(flow))) return true
+              }
+            }
+            return false
+          })
+          const originalRecords = records
+          records = inFlow(originalRecords, activeFlow)
+          if (records.length === 0) {
+            const latestFlow = currentFlow()
+            if (latestFlow !== null && latestFlow !== activeFlow) {
+              bindFlow()
+              activeFlow = boundFlowEl
+              if (activeFlow !== null && activeFlow.isConnected) records = inFlow(originalRecords, activeFlow)
+            }
+          }
+          if (records.length === 0) return
           // A replaced transcript is announced before anything is measured,
           // clamped or adopted — that is what keeps the incoming transcript from
           // being treated as the live tail of the one that just went away, and
@@ -6497,10 +7519,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           // the new row.
           const replaced = transcriptSignal.sync()
           if (bridge !== null) landBridgeIfLanded(records)
+          if (off()) payUnstagedBridgeNow()
           if (replaced) return
           PERF.frame('flow:mutate')
           PERF.count('flow:mutate', records.length)
-          if (stage.items.size > 0) {
+          if (stage.items.size > 0 && !off()) {
             for (const record of records) {
               const node = record.target
               const host = node === null ? null
@@ -6527,11 +7550,27 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           }
           const flowDone = PERF.mark('flow:mutate')
           try {
-          if (off()) return
+          if (off()) {
+            // A reduced/off row that arrived empty may fill in a later commit;
+            // pay the reservation back in that commit rather than after the
+            // 40ms finish timer (or never, if it stayed empty).
+            payUnstagedBridgeNow()
+            return
+          }
           if (boundFlowEl !== null && !boundFlowEl.isConnected) {
             bindFlow()
             return
           }
+          // Rows arriving in later commits of a session switch are history
+          // loading (or existing live rows that should be adopted at current
+          // height), never a fresh entrance. Keep this guard for the whole
+          // switch window even after the first tail row is adopted: keying it
+          // on `stage.items.size === 0` let the second/third history rows
+          // stage from zero 1s after the switch. A new send clears switchAt.
+          // A live turn's existing tail still grows through held-row
+          // characterData updates while its new rows wait out the window.
+          const switchHistory = switchAt !== 0
+            && performance.now() - switchAt < 3000
           for (const record of records) {
             // Only tail appends are new conversation content; paging older
             // history prepends into the flow and must never be staged.
@@ -6548,6 +7587,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
                 if (enteredRows.has(item)) continue
                 if (item.hasAttribute('data-dsm-first-token')) continue
                 enteredRows.add(item)
+                if (switchHistory) continue
                 // The row stage already owns the vertical axis: it grows the
                 // row from zero on a 660ms curve. An entrance that ALSO travels
                 // vertically — 8px down, plus a 0.985 scale whose origin keeps
@@ -6586,21 +7626,37 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
               // host inserted it before an existing element (which is the
               // usual commit order) — that is why the bubble never played.
               if (!tailAppend && !turnActive()) continue
-              // Whatever was added plays: a whole row, a tool block inside a
-              // process group, an injected context row. The outermost element
-              // wins, so nothing is clipped twice.
-              if (node.parentElement !== null
-                && node.parentElement.closest('[data-dsm-staged]') !== null) continue
-              if (tailAppend) stage.tail.add(node)
-              queueStage(node)
+              if (switchHistory) continue
+              // Stage the rows themselves, never an ancestor wrapper that
+              // happens to contain rows: the document-root observer also sees
+              // the new flow root / view wrapper, and clamping that whole box
+              // from zero swallowed every individual row entrance. If the
+              // added node is a non-row block/card inside the flow, it remains
+              // the single candidate.
+              const stageTargets = items.length > 0 ? items : [node]
+              for (const target of stageTargets) {
+                if (target !== activeFlow && !activeFlow.contains(target)) continue
+                if (target === activeFlow) continue
+                if (target.parentElement !== null
+                  && target.parentElement.closest('[data-dsm-staged]') !== null) continue
+                if (tailAppend) stage.tail.add(target)
+                queueStage(target)
+              }
             }
           }
           // Clamp before this callback returns: the observer is a microtask, so
           // the rows are never painted at their full height first.
           drainStageQueue()
+          // Motion off/reduced (or a host-owned row) lands at its full height
+          // without entering the stage. Pay the bridge reservation back in
+          // this same commit: waiting 40ms let the extra spacer height paint
+          // for two frames and then vanish (a 112px floor/scrollTop jump).
+          if (bridge !== null && bridge.landed) payUnstagedBridgeNow()
+          // A short live tail or delayed streaming row arrives in a later
+          // commit; adopt it now instead of waiting for the next poll tick.
+          if (switchHistory) adoptLiveRow()
           } finally { flowDone() }
-        })
-        flowObserver.observe(scrollEl ?? flow, { childList: true, subtree: true })
+        }
       }
 
       let resize = null
@@ -6687,6 +7743,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (heightAnim !== null) return
         const viewport = draftScrollport(panel)
         if (viewport === panel) return
+        // Keep the draft-height baseline current before any host commit grows
+        // the card. clientHeight is already read below for overflow, so this
+        // costs no extra layout and lets attachment-only growth be identified
+        // as a non-draft change.
+        if (viewport.clientHeight > 0) lastPortHeight = viewport.clientHeight
         // Hysteresis: show only once the draft really overflows, hide only when
         // it fits again. A one-pixel wobble at the cap must not repaint a bar.
         const overflow = viewport.scrollHeight - viewport.clientHeight
@@ -6709,9 +7770,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         }
         cardTries = 0
         if (next === cardEl) return
+        stopHeightAnimation()
         if (resize !== null) resize.disconnect()
         cardEl = next
         lastHeight = next.getBoundingClientRect().height
+        const initialPort = draftScrollport(next)
+        lastPortHeight = initialPort === next ? 0 : initialPort.getBoundingClientRect().height
         resize = new ResizeObserver(entries => {
           PERF.frame('ro:card')
           const roDone = PERF.mark('ro:card')
@@ -6727,9 +7791,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           const height = observedHeight(entries, next)
           PERF.trace('card.ro', height.toFixed(0) + 'px')
           trackBridge(height)
-          // The scrollbar state is driven by input events and by the end of a
-          // height animation; syncing it here ran ~270 times a second.
-          if (heightAnim !== null) return
           // Eased in the delivery itself, not on the next frame.
           //
           // A ResizeObserver callback runs after layout and before paint, so
@@ -6751,7 +7812,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let buttonFrame = 0
       let buttonTries = 0
       /** The send/stop control this observer animates. */
-      const CTA = /send|发送|stop|停止|暂停/i
+      const isCtaLabel = label => isSendLabel(label) || isStopLabel(label)
 
       /**
        * The action button's entrance, played once per button that arrives.
@@ -6764,7 +7825,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
        */
       function enterButton(button) {
         const label = button.getAttribute('aria-label') ?? ''
-        if (!CTA.test(label)) return
+        if (!isCtaLabel(label)) return
         if (button.dataset.dsmCta === label) return
         button.dataset.dsmCta = label
         if (off() || !hasAnimate()) return
@@ -6797,7 +7858,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // observer, so it has been painted and must never be animated in.
         for (const button of panel.querySelectorAll('button[aria-label]')) {
           const label = button.getAttribute('aria-label') ?? ''
-          if (CTA.test(label)) button.dataset.dsmCta = label
+          if (isCtaLabel(label)) button.dataset.dsmCta = label
         }
         buttonObserver = new MutationObserver(records => {
           if (!panel.isConnected) {
@@ -6816,7 +7877,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
               const button = record.target
               if (button instanceof Element) {
                 const label = button.getAttribute('aria-label') ?? ''
-                if (CTA.test(label)) button.dataset.dsmCta = label
+                if (isCtaLabel(label)) button.dataset.dsmCta = label
               }
               continue
             }
@@ -6835,6 +7896,20 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         })
       }
 
+      /**
+       * Turning master/chat motion off (or reduced-motion on) must also stop
+       * the in-flight work that has no rAF left to notice it: a held row can
+       * be clamped with a converged gap and no tick scheduled, and a composer
+       * height animation can still own the port. Clear both at the boundary.
+       */
+      function onMotionGateChange() {
+        if (!off()) return
+        if (stage.items.size > 0 || stage.dirty.size > 0) stageClearAll()
+        if (heightAnim !== null || composerPin !== null) cancelCardHeight()
+        cancelSettleGlide()
+        if (sendView !== null) endSendView(true)
+      }
+
       const unsubscribeSession = transcriptSignal.subscribe(() => {
         // The queue and the pin belong to the transcript that just went away.
         stage.queued.clear()
@@ -6844,6 +7919,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         releaseComposerPin()
         pendingBridge = null
         finishBridge(false)
+        // A leftover from a short spiral row belongs to the old transcript;
+        // carrying it across a switch left a blank gap above the new composer.
+        if (releaseResidual !== null) {
+          releaseResidual.remove()
+          releaseResidual = null
+        }
         // The old conversation's live tail belongs to the old transcript; a
         // history load in the new one must not be adopted as a streaming row.
         liveUntil = 0
@@ -6853,7 +7934,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // conversation waited for the 1s probe, and a conversation that was
         // already streaming when the user switched back did not follow at all.
         detachGlide()
-        switchAt = performance.now()
+        switchAt = isHeroTranscript(transcriptSignal.current()) ? 0 : performance.now()
         boundFlowEl = null
         bindFlow()
         adoptLiveRow()
@@ -6875,6 +7956,17 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let watch = 0
       let sessionRebind = 0
       let switchAt = 0
+      if (typeof MutationObserver === 'function') {
+        gateObserver = new MutationObserver(onMotionGateChange)
+        gateObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['data-dsm-motion', 'data-dsm-chat'],
+        })
+      }
+      if (reduce !== null && typeof reduce.addEventListener === 'function') {
+        onReduceChange = () => onMotionGateChange()
+        reduce.addEventListener('change', onReduceChange)
+      }
       ime.attach(document)
       document.addEventListener('keydown', onInput, true)
       document.addEventListener('input', onDraftInput, true)
@@ -6905,6 +7997,12 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }, 1000)
       return () => {
         unsubscribeSession()
+        if (gateObserver !== null) gateObserver.disconnect()
+        gateObserver = null
+        if (reduce !== null && onReduceChange !== null && typeof reduce.removeEventListener === 'function') {
+          reduce.removeEventListener('change', onReduceChange)
+        }
+        onReduceChange = null
         if (diagTimer !== 0) { clearInterval(diagTimer); diagTimer = 0 }
         if (draftSyncTimer !== 0) { clearTimeout(draftSyncTimer); draftSyncTimer = 0 }
         if (watch !== 0) clearInterval(watch)
@@ -6924,8 +8022,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (collapseFrame !== 0) { cancelAnimationFrame(collapseFrame); collapseFrame = 0 }
         collapseDropSetter = null
         if (heightAnim !== null) {
-          try { heightAnim.cancel() } catch { /* settled */ }
+          const animation = heightAnim
+          const target = heightAnimTarget
           heightAnim = null
+          heightAnimTarget = null
+          heightAnimTo = 0
+          if (heightShrinkWatch !== null) { heightShrinkWatch.disconnect(); heightShrinkWatch = null }
+          try { animation.cancel() } catch { /* settled */ }
+          if (target !== null) target.style.removeProperty('height')
         }
         // Abort any in-flight send: restores the editor and cancels the
         // tracking frame. Nothing else is pinned, so there is no latch to
@@ -7015,7 +8119,6 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       ].join(', ')
       /** Blocks that carry streamed output (a mounted row alone is not output). */
       const OUTPUT_BLOCKS = '[data-streaming] p, [data-streaming] li, [data-streaming] pre, [data-streaming] td, [data-streaming] th, [data-streaming] h1, [data-streaming] h2, [data-streaming] h3, [data-streaming] h4, [data-streaming] h5, [data-streaming] h6'
-      const STOP_LABEL = /stop|停止|暂停/i
       const ime = createImeGuard()
 
       let waiting = false
@@ -7025,6 +8128,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let anchor = null
       let claimedAt = 0
       let row = null
+      let rowClosing = false
+      let openAnim = null
+      let closeAnim = null
       let poll = 0
       let timeout = 0
       let observer = null
@@ -7037,14 +8143,76 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       document.querySelectorAll('[data-dsm-first-token]').forEach(node => node.remove())
 
-      function finish() {
+      function finalizeClaim() {
         waiting = false
         bubble = null
         if (poll !== 0) { clearInterval(poll); poll = 0 }
         if (timeout !== 0) { clearTimeout(timeout); timeout = 0 }
         if (showTimer !== 0) { clearTimeout(showTimer); showTimer = 0 }
         if (observer !== null) { observer.disconnect(); observer = null }
-        if (row !== null) { row.remove(); row = null }
+      }
+
+      function clearRowNow() {
+        const element = row
+        row = null
+        rowClosing = false
+        const opening = openAnim
+        const closing = closeAnim
+        openAnim = null
+        closeAnim = null
+        if (opening !== null) { try { opening.cancel() } catch { /* settled */ } }
+        if (closing !== null) { try { closing.cancel() } catch { /* settled */ } }
+        if (element !== null) element.remove()
+      }
+
+      /** Collapse the status row instead of erasing it in a single frame. */
+      function collapseRow() {
+        if (row === null) { rowClosing = false; return }
+        if (rowClosing) return
+        const element = row
+        rowClosing = true
+        const scale = motionScale()
+        if (motionOff() || chatOff() || isReduced(reduce) || !(scale > 0) || !hasAnimate()) {
+          clearRowNow()
+          return
+        }
+        const style = getComputedStyle(element)
+        const live = element.getBoundingClientRect().height
+        if (!(live > 0.5)) { clearRowNow(); return }
+        const mt = Number.parseFloat(style.marginTop) || 0
+        const mb = Number.parseFloat(style.marginBottom) || 0
+        const opening = openAnim
+        openAnim = null
+        if (opening !== null) { try { opening.cancel() } catch { /* settled */ } }
+        element.style.overflow = 'hidden'
+        element.setAttribute('aria-hidden', 'true')
+        const animation = safeAnimate(element, [
+          { height: `${live.toFixed(2)}px`, marginTop: `${mt}px`, marginBottom: `${mb}px` },
+          { height: '0px', marginTop: '0px', marginBottom: '0px' },
+        ], { duration: 180 * scale, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' })
+        if (animation === null) { clearRowNow(); return }
+        closeAnim = animation
+        let done = false
+        const settle = () => {
+          if (done) return
+          done = true
+          if (closeAnim === animation) closeAnim = null
+          clearRowNow()
+        }
+        animation.onfinish = settle
+        animation.oncancel = () => {
+          if (done) return
+          done = true
+          if (closeAnim === animation) closeAnim = null
+          if (row === element) clearRowNow()
+        }
+      }
+
+      function finish(immediate = false) {
+        const hadRow = row !== null
+        finalizeClaim()
+        if (immediate) { clearRowNow(); return }
+        if (hadRow) collapseRow()
       }
 
       /** The newest user/steering row, or null before the first one exists. */
@@ -7091,7 +8259,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (document.querySelector('[data-chat-running]') !== null) return true
         if (document.querySelector('[data-holding]') !== null) return true
         for (const button of document.querySelectorAll('[data-composer-card] button[aria-label]')) {
-          if (STOP_LABEL.test(button.getAttribute('aria-label') ?? '')) return true
+          if (isStopLabel(button.getAttribute('aria-label') ?? '')) return true
         }
         return false
       }
@@ -7177,6 +8345,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         row.setAttribute('data-dsm-first-token', '')
         row.setAttribute('role', 'status')
         row.textContent = '正在等待输出'
+        rowClosing = false
         bubble.after(row)
         openRow(row)
       }
@@ -7196,20 +8365,29 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // reduced or the chat zone is off; only its 180ms height opening is
         // skipped. It must never be the one animation left running.
         if (motionOff() || chatOff() || isReduced(reduce) || !(scale > 0) || !hasAnimate()) return
+        const style = getComputedStyle(element)
         const height = element.getBoundingClientRect().height
         if (!(height > 1)) return
-        const gap = Number.parseFloat(getComputedStyle(element).marginTop) || 0
+        const gap = Number.parseFloat(style.marginTop) || 0
+        const bottom = Number.parseFloat(style.marginBottom) || 0
         element.style.overflow = 'hidden'
         const animation = safeAnimate(element, [
-          { height: '0px', marginTop: '0px' },
-          { height: `${Math.round(height)}px`, marginTop: `${Math.round(gap)}px` },
+          { height: '0px', marginTop: '0px', marginBottom: '0px' },
+          { height: `${Math.round(height)}px`, marginTop: `${Math.round(gap)}px`, marginBottom: `${Math.round(bottom)}px` },
         ], { duration: 180 * scale, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' })
         if (animation === null) { element.style.removeProperty('overflow'); return }
+        openAnim = animation
+        let done = false
         // Hand the row back to the stylesheet at exactly the size it already
         // shows, so removing the inline styles cannot move it.
         const release = () => {
+          if (done) return
+          done = true
+          if (openAnim === animation) openAnim = null
+          if (closeAnim !== null || row !== element) return
           element.style.removeProperty('height')
           element.style.removeProperty('margin-top')
+          element.style.removeProperty('margin-bottom')
           element.style.removeProperty('overflow')
         }
         animation.onfinish = release
@@ -7218,10 +8396,8 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function begin() {
         // A new send always re-arms: its own bubble, its own window.
+        finish(true)
         sendSignal.note()
-        if (showTimer !== 0) { clearTimeout(showTimer); showTimer = 0 }
-        if (row !== null) { row.remove(); row = null }
-        document.querySelectorAll('[data-dsm-first-token]').forEach(node => node.remove())
         bubble = null
         // A send while a turn is already running is a steering message or a
         // queued follow-up: the turn did not "just start", and the row would sit
@@ -7255,19 +8431,30 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         const button = target.closest('[data-composer-card] button[aria-label]')
         if (button === null) return
         const label = button.getAttribute('aria-label') ?? ''
-        if (STOP_LABEL.test(label)) return
-        if (/send|发送|queue|steer|排队|引导|submit|提交/i.test(label)) begin()
+        if (isStopLabel(label)) return
+        if (!isSendLabel(label)) return
+        if (hasOpenPopup()) return
+        begin()
+      }
+
+      function hasOpenPopup() {
+        for (const element of document.querySelectorAll('[role="menu"], [role="listbox"], [data-menu-popup]')) {
+          if (element.hasAttribute('data-dsm-ghost') || element.hasAttribute('inert')) continue
+          if (element.getClientRects().length > 0) return true
+        }
+        return false
       }
 
       function onKey(event) {
-        if (event.key !== 'Enter' || event.shiftKey) return
+        if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.repeat) return
         // An IME candidate confirm or a bare Enter must not claim the turn;
         // the guard also covers WebKit's post-compositionend closing keydown.
         if (ime.isIme(event)) return
         const target = event.target
         if (!(target instanceof Element) || target.closest('[data-composer-card]') === null) return
         const editor = target.closest('[contenteditable="true"]')
-        if (editor !== null && (editor.textContent ?? '').trim() === '') return
+        if (editor === null || (editor.textContent ?? '').trim() === '') return
+        if (hasOpenPopup()) return
         begin()
       }
 
@@ -7278,7 +8465,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         ime.detach(document)
         document.removeEventListener('click', onClick, true)
         document.removeEventListener('keydown', onKey, true)
-        finish()
+        finish(true)
       }
     }
 
@@ -7746,6 +8933,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       const reduced = () => window.matchMedia !== undefined
         && window.matchMedia('(prefers-reduced-motion: reduce)').matches === true
+      const engine = createMotionEngine()
 
       /** Anything the host marks on a conversation row. */
       const ROWS = '[data-chat-flow-kind], [data-chat-flow-key], [data-chat-node-key], [data-chat-anchor-key]'
@@ -7764,15 +8952,14 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function play(element) {
         if (element === null || !element.isConnected) return
-        if (reduced() || motionScale() === 0 || !hasAnimate()) return
+        if (reduced() || motionOff() || chatOff() || !(motionScale() > 0) || !hasAnimate()) return
         // Translate only. Opacity on this subtree would (a) disable
         // backdrop-filter for every glass surface inside it and (b) promote the
         // whole transcript to a composited layer for 240ms; the slide alone is
         // enough and stays on the compositor.
-        safeAnimate(element, [
-          { translate: '0 10px' },
-          { translate: '0 0' },
-        ], { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'none' })
+        engine.play(element, [{ translate: '0 10px' }, { translate: '0 0' }], {
+          duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'none',
+        })
       }
 
       // One observer for the whole document: the container can survive the
@@ -7785,11 +8972,34 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         transcriptSignal.sync()
         const fresh = transcriptSignal.take()
         const element = transcriptSignal.current()
+        const session = transcriptSignal.session
+        // Hero screens are not a switch. Clearing on the null identity also
+        // drops any unfulfilled debt from the conversation we just left; it
+        // must never survive into the next conversation's first message.
+        if (session === null) {
+          owed = 0
+          rowsSeen = false
+          return
+        }
         if (fresh !== null) {
+          // A brand-new conversation also has a session id in this host, but
+          // its hero screen carries data-content-phase="hero". There is no
+          // history to wait for; arming `owed` here later slid the first
+          // message of the new chat as if it were a switch.
+          if (isHeroTranscript(element)) {
+            owed = 0
+            rowsSeen = false
+            return
+          }
           owed = performance.now() + OWED_MS
           rowsSeen = false
         }
         if (owed === 0) return
+        if (performance.now() > owed) {
+          owed = 0
+          rowsSeen = false
+          return
+        }
         const rows = rowsIn(element)
         if (rows && !rowsSeen) {
           // The rows that make the new conversation readable are in this very
@@ -7818,6 +9028,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }
       return () => {
         watcher.disconnect()
+        engine.dispose()
         owed = 0
       }
     }
@@ -7832,7 +9043,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.8 active (19 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.0 active (19 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only

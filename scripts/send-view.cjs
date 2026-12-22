@@ -86,7 +86,10 @@ class FakeElement {
   getAttribute (k) { return this._attributes.has(k) ? this._attributes.get(k) : null }
   hasAttribute (k) { return this._attributes.has(k) }
   matches (selector) { return /data-chat-flow-kind/.test(selector) && this.hasAttribute('data-chat-flow-kind') }
-  closest (selector) { return /data-conversation-scroll/.test(selector) ? scroller : null }
+  closest (selector) {
+    if (/contenteditable/.test(selector)) return this.isContentEditable ? this : null
+    return /data-conversation-scroll/.test(selector) ? scroller : null
+  }
   contains (node) {
     if (node === this) return true
     for (const child of this.children) if (child === node || child.contains?.(node)) return true
@@ -152,6 +155,7 @@ port._height = 64
 
 const editor = new FakeElement('div')
 editor.setAttribute('contenteditable', 'true')
+editor.isContentEditable = true
 editor._height = 24
 editor.parentElement = port
 port.children.push(editor)
@@ -268,8 +272,8 @@ const spacerCount = () => seat.children.filter(node => node.hasAttribute('data-d
 const overlayCount = () => body.children.filter(node => node.hasAttribute('data-dsm-send-overlay')).length
 
 /** The flow observer the send controller binds, so rows can be delivered. */
-const flowObserver = observers.find(observer => observer.target === scroller
-  && observer.options && observer.options.childList === true)
+const flowObserver = observers.find(observer => observer.target === documentElement
+  && observer.options && observer.options.childList === true && observer.options.subtree === true)
 
 /** Deliver one user row to the observer, as a host commit would. */
 function deliverUserRow () {

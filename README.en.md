@@ -162,7 +162,13 @@ Process groups, tool cards, reasoning cards, context-injection rows and the whol
 - Before the close animation finishes it re-checks `aria-expanded`; reopening mid-flight will not
   hide the content.
 - Height differences below 1.5px are applied instantly, so no invisible animation runs.
-- The model-retry `<details>` is driven by the same curve; host-managed folds are left alone.
+- Disclosure targets are the real laid-out roots (the context-row slot wrapper is
+  `display:contents`), and keyboard Enter/Space drives the same timeline as the mouse.
+- Tool/reasoning cards also close in **260ms**. When the host unmounts the body in the click
+  commit, a clone of the open body becomes a clipped, fading overlay (to 0.3) on the same curve, so
+  no empty box shrinks after the content has already vanished.
+- Legacy model-retry `<details>` rows use the same curve; host-managed folds (including the
+  current 0.3.0-rc.4 host's own disclosures) are left alone.
 
 ### 3. Sending is one timeline, not three animations
 
@@ -191,24 +197,38 @@ Process groups, tool cards, reasoning cards, context-injection rows and the whol
    constant, and any "correction" of the host's follow reads to it as a reader gesture, so it stops
    following — which is exactly the "a slice of the bubble on a multi-line send, then no animation"
    bug.
+7. **Gesture and motion-off boundaries.** Only a plain send from the editor itself, with no open
+   choice popup and no live turn, enters the timeline; Ctrl/Cmd+Enter runs the same timeline,
+   while Shift/Alt+Enter, IME confirmation and Enter on a focused non-editor control do not.
+   The text clone copies the editor's computed box, padding, font, line-height and wrapping rules,
+   and cancellation/dispose cancels the ghost. With motion or reduced-motion off, ordinary sends
+   leave the instant collapse/follow to the host; **Stay where I am** remains a position policy
+   with geometry only, paying its spacer back in the same commit the unstaged row lands. Queued
+   and steered sends during a live turn are left to the host.
 
 ### 4. A composer that responds
 
-- Typing **only grows** the card (200ms); shrinking is left to the host, because animating it would
-  first re-expand, then collapse — the three-flash effect.
+- Typing eases **only draft-driven growth** (200ms). Attachments, notices and toolbar wrapping
+  grow the card without squashing the draft port; continued typing retargets from the live
+  height, deleting cancels/releases to the host's natural layout, and the card's own animation
+  deliveries can no longer cancel or restart the animation. Shrinks are left to the host.
 - Height has exactly one owner at a time: send and typing are mutually exclusive.
 - A 6px draft scrollbar appears only when content exceeds the cap, with a 4px hysteresis and a
-  120ms throttle for the high-frequency `input` event.
+  120ms throttle for the high-frequency `input` event; its visibility is re-synced when a height
+  animation finishes.
 - Switching to an approval card grows the seat upward over 220ms; shrinking only fades in over
-  200ms, since collapsing would trap readers parked at the bottom.
+  200ms, since collapsing would trap readers parked at the bottom. Interrupted or consecutive
+  approval swaps retarget from the live height/key; returning composer cards translate only
+  (never opacity on the glass ancestor).
 
 ### 5. Model switcher
 
 - **Label swap:** each text span returns over 260ms from `opacity 0.12 + 5px up + 2.5px blur`, with
-  25ms between spans; the chip itself springs back over 220ms.
-- **Dropdown:** 230ms fade + 10px rise + 0.98 scale, anchored bottom-right.
+  25ms between spans; the chip itself springs back on the ~430ms damped tap spring.
+- **Dropdown:** 230ms 10px rise + 0.98→1 scale, **no opacity fade** (glass loses
+  `backdrop-filter` below an ancestor with opacity < 1), anchored bottom-right.
 - **Rows:** stagger by `min(index, 6) × 18ms`.
-- **Check:** 340ms spring from 0.35 to 1.14 and back to 1.
+- **Check:** ~580ms damped spring from 0.35, peaking around 1.07, back to 1.
 - The reasoning-effort pane keeps the host's native presentation; no custom slider is drawn.
 
 ### 6. Overlay entrances and exits
@@ -218,24 +238,33 @@ Process groups, tool cards, reasoning cards, context-injection rows and the whol
 | Tooltip | 120ms 4px rise (no fade) | 150ms clone fade |
 | Menu / listbox | 200ms 6px rise + 0.97 scale (no fade) | 150ms clone fade |
 | Dialog / alertdialog | 260ms 10px rise + 0.96 scale (no fade) | 150ms clone fade |
-| Settings panel / right panel | 220ms 10px shift (no fade) | 150ms clone fade |
+| Right panel (quick click / hold / keyboard) | 220ms 10px shift (no fade) | eligible panel: 150ms clone fade |
 
-Exits use a ghost clone: a fixed-position, `inert`, non-interactive copy of the unmounting node
-animates out and is removed; panels above 600 descendants, containing media, or containing a
-glass composer/bubble skip the clone.
+Searchable `[data-menu-popup]` menus and `[role=tooltip]` tooltips are included. The model
+dropdown's entrance and exit follow the model-switcher/master switches only (`overlays=off`
+does not disable it; `model=off` disables both).
+
+Exits use a ghost clone: in the commit that removes the node, a fixed-position, `inert`,
+non-interactive copy starts from the live `opacity / translate / scale / transform` at the
+untransformed layout box, keeps scroll positions and form values, animates out over 150ms and is
+removed. Panels above 600 descendants, containing media, or containing a glass composer/bubble
+skip the clone.
 
 ### 7. Controls share one curve
 
 Buttons, tabs, menu rows, inputs and links cross-fade hover/focus/press/state colours over
 **130ms**, shadows and scale over **230ms**, and press settles at `scale 0.985` with a 130ms spring.
-Zero-specificity `:where()` rules keep a component's own transition authoritative.
+Base rules use zero-specificity `:where()`; composer/toolbar, transcript and model-trigger zones
+carry explicit higher-specificity overrides, and the rest is left to host components. Settings
+and header transitions are explicitly `none` under `motion=off` or reduced motion.
 Prose only transitions **color** — font-size and line-height are layout properties, and animating
 them would reflow the whole transcript.
 
 ### 8. Scroll, panels and session switching
 
-- **Back to bottom:** a 420ms hand-written easeInOutCubic tween; wheel/touch cancels it so it never
-  fights the reader.
+- **Back to bottom:** a 420ms hand-written easeInOutCubic tween; wheel/touch, PageUp/arrow keys or
+  a scrollbar drag cancel it so it never fights the reader. Button labels in Chinese, English,
+  Japanese, Spanish, French, Portuguese, Russian and German are recognised.
 - **The viewport on send:** when a message is sent from above the tail, the host has exactly one
   answer — put the viewport on the tail — and the default profile takes the `scroller.scrollTop =
   floor` path rather than a smooth scroll. For the length of that one send the plugin takes over
@@ -246,8 +275,12 @@ them would reflow the whole transcript.
 - **Follow:** the host keeps its own "am I at the bottom" decision; the plugin never moves the real
   scroll position and only turns the host's follow into a visible glide during a live turn (see
   the next section). A reader who scrolls away is left alone.
-- **Todo and dock panels:** 330ms height animation, one animation per element.
+- **Todo and dock panels:** 330ms height animation, one animation per element; reversals continue
+  from the live animated height, cancel the old fill, then measure the natural target; a
+  `display:contents` dock slot animates its real visible child. Keyboard toggles are covered.
 - **Session switch:** 240ms `translateY` on the compositor (no whole-tree fade), no reflow of long histories.
+  Disabled by `chat=off`, `motion=off` and reduced motion; a new chat hero
+  (`data-content-phase="hero"`) is not treated as a history switch.
 
 ### 9. While the model writes: continuous follow, no stop at the floor
 
@@ -277,8 +310,11 @@ briefly touches the floor stops the motion even though the model keeps writing. 
 After sending, a `Waiting for output` row breathes over 1400ms until output starts, a
 context-injection row appears, or a review/analysis notice takes over; a 90-second cap cleans up.
 It is inserted **only after the new bubble has been committed**, plus a beat (~160ms) so the
-bubble plays its own entrance first: the order is always bubble → status, never a status row
-placed under the previous message and then moved.
+bubble starts and plays its own entrance first: the order is always bubble → status, never a status row
+placed under the previous message and then moved. Its 180ms entrance and 180ms exit animate
+both height and top/bottom margins. It depends on the host committing the user bubble before first
+output; if the host mounts the turn only when streaming starts (the isolated 0.3.0-rc.4 mock with
+a delayed first token), it never appears and leaves no empty row.
 
 ### 11. The whole table
 
@@ -303,6 +339,7 @@ placed under the previous message and then moved.
 | Session switch | 240ms | `ease-out` (translate only, compositor) |
 | Todo / dock panel | 330ms | `ease-out` |
 | First-token pulse | 1400ms loop | `ease-in-out` |
+| Waiting-row entrance / exit | 180ms | height + top/bottom margins |
 
 ### 12. Feel, compatibility and input boundaries: real damped motion, a calmer follower and a quieter hot path
 
@@ -401,7 +438,7 @@ Animation is easy; not jittering, not stuttering and not fighting the user is th
 Open **Plugins → Add plugin** and paste this line into "Package name or address":
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.8/dsh-better-ui-motion-1.2.8.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.0/dsh-better-ui-motion-1.3.0.tgz
 ```
 
 That downloads the roughly 1.2 MB prebuilt package instead of cloning the repository. Pasting the repository
@@ -411,8 +448,8 @@ repository, icons and docs included, and is noticeably slower.
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.2.8 module evaluated
-[dsh-better-ui-motion] v1.2.8 active (19 controllers)
+[dsh-better-ui-motion] v1.3.0 module evaluated
+[dsh-better-ui-motion] v1.3.0 active (19 controllers)
 ```
 
 ### 2. Plugin market
@@ -427,14 +464,14 @@ Search for `dsh-better-UI&Motion` or `dsh-better-ui-motion` in the DeepSeek Harn
 ### 3. Command line (cmd / PowerShell only)
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.8/dsh-better-ui-motion-1.2.8.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.0/dsh-better-ui-motion-1.3.0.tgz
 ```
 
 Git Bash and other MSYS shells do not resolve an extensionless `dsh` through `PATHEXT`, so they need
 the extension:
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.8/dsh-better-ui-motion-1.2.8.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.0/dsh-better-ui-motion-1.3.0.tgz
 ```
 
 The four ways this looks broken when it is not:
@@ -547,9 +584,15 @@ Every question you send — the bubble the host tags with `data-message-bubble` 
 
 ## Performance
 
-- Earlier developer measurements put the plugin's own callbacks at **≤0.3ms** and a full turn of
-  row-stage batches at 2.6–6.8ms. Those earlier baselines are not presented as new phone-FPS
-  numbers; this release relies on structural regressions and real-Web checks.
+- **1.3.0 real-Web measurements (isolated DSH Web 0.3.0-rc.4):** CDP screencast during the
+  default send runs at about **59.8 fps** with a max painted-frame gap of about **33 ms**. rAF
+  sampling and a Chrome trace still show host-side stalls of about **80–130 ms** in the send
+  commit, at the same magnitude with **all plugin motion off**; they are the host/software-render
+  baseline, not a new animation class. The plugin removed whole-subtree overlay scans on the send
+  commit, the composer RO feedback loop and the unnecessary queued-send bridge; the longest
+  text-growth clip stall fell from 766ms to about 49ms. Raw traces and per-agent reports stay in
+  the local ignored `Video/qa/motion-lab/` tree; headless software-raster rAF numbers are not
+  presented as real-device FPS.
 - The smooth follow runs only inside a live turn: one rAF, an analytic critically damped follower
   (ω=22.22 rad/s, same mean lag as τ=90ms), no layout reads. Displacement and velocity stay
   continuous, duplicate whole-pixel writes are skipped, and turn end clears both states before
@@ -560,9 +603,10 @@ Every question you send — the bubble the host tags with `data-message-bubble` 
 - Overlay entrances are travel/scale only, never opacity through a glass ancestor; exit clones
   are capped at 600 nodes / media / glass; an entrance yields to a host animation and does not
   replay the same surface within 500ms.
-- Most of the remaining long frames (70–200ms) come from React re-renders and full-page layout, not
-  from the plugin; read/write separation, throttling and event-driven pinning keep the forced layout
-  count minimal.
+- Most remaining long frames (80–130ms here) come from the host's commit/re-render and full-page
+  layout, not from animation: motion fully on and fully off show the same stall distribution.
+  Read/write separation, throttling and event-driven pinning keep the plugin's forced-layout count
+  minimal.
 - The send path is written to force **zero** layouts: the draft clone follows the card with a
   same-curve `translate` animation (it used to read two rectangles per frame, i.e. two forced layouts
   per frame for 280ms), the card observer uses its own `ResizeObserver` record instead of re-reading
@@ -619,6 +663,13 @@ Every question you send — the bubble the host tags with `data-message-bubble` 
 - The reasoning pane and the model menu's search field keep the host's native look.
 - Very large overlays (>600 descendants), panels containing media, or panels containing a glass
   composer/bubble skip the exit clone, avoiding a deep copy and a second glass sample.
+- The card-close content overlay is skipped above 400 descendants, with media, or outside a real
+  layout tree; if the host already deletes the body before the click callback, it cannot be kept.
+- The waiting row depends on the host committing the user bubble before first output.
+- With motion or reduced-motion off, ordinary sends (not **Stay where I am**) leave the instant
+  collapse/follow to the host; **Stay where I am** is still held by geometry.
+- Fixed 150ms exits, 330ms Todo/Dock, 420ms scroll-to-bottom and 240ms session slide are calibrated
+  values and do not scale with Motion strength; the other tokens scale with `--dsm-scale`.
 - No opacity entrance on a glass ancestor: opacity below 1 disables `backdrop-filter`, so rows,
   overlays and the session switch animate travel/scale only.
 - A row's entrance is horizontal-only (6px). The vertical axis belongs to the growth curve; stacking
@@ -676,7 +727,7 @@ mid-animation clears the inline heights, masks and rims it owned, and the app re
 Check in order: ① the OS "reduce motion" setting (the plugin degrades to the static look);
 ② the master or per-surface switch; ③ a host upgrade that moved an anchor (the UI works, nothing
 moves — please open an issue with your DSH version); ④ another bundle replaced the plugin
-(the console should say `[dsh-better-ui-motion] v1.2.8 active (19 controllers)`; no line means it
+(the console should say `[dsh-better-ui-motion] v1.3.0 active (19 controllers)`; no line means it
 is not loaded).
 
 **The glass looks blurry on Windows?**
@@ -755,7 +806,7 @@ files); `index.js` is an empty Host half. The stylesheet lives in `§0`; control
 
 After a change, the safest check is a real DSH with a **full quit and restart**. When the plugin is
 installed with `link:` a window reload also re-reads `client.js` from disk (the
-`v1.2.8 module evaluated` line appears again in the console); a copy installed from GitHub or the
+`v1.3.0 module evaluated` line appears again in the console); a copy installed from GitHub or the
 market has to be reinstalled to change version.
 
 ---

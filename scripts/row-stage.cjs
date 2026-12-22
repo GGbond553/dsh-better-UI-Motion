@@ -88,7 +88,11 @@ class FakeElement {
     if (/data-conversation-scroll/.test(selector)) return scroller
     return null
   }
-  contains (node) { return node === this }
+  contains (node) {
+    if (node === this) return true
+    for (const child of this.children) if (child === node || child.contains?.(node)) return true
+    return false
+  }
   querySelector () { return null }
   querySelectorAll () { return [] }
   getBoundingClientRect () {
@@ -223,9 +227,10 @@ api.apply(ctx)
 
 /* --- the flow observer the stage listens on ------------------------------ */
 
-const flowObserver = observers.find(observer => observer.target === scroller
-  && observer.options?.childList === true && observer.options?.subtree === true)
-assert.ok(flowObserver !== undefined, 'the stage observes the scroller for childList mutations')
+const flowObserver = observers.find(observer => observer.target === documentElement
+  && observer.options?.childList === true && observer.options?.subtree === true
+  && observer.options?.characterData === true)
+assert.ok(flowObserver !== undefined, 'the stage observes the document root for childList + characterData mutations')
 
 /** Deliver one mutation batch, as the browser would after a commit. */
 function commitTo (target, added) {
@@ -253,7 +258,7 @@ const staged = row => row.hasAttribute('data-dsm-staged')
 /* --- 1. an empty row is clamped, and stays clamped ----------------------- */
 
 const row = makeRow(0, '0px')
-commitTo(scroller, [row])
+commitTo(flow, [row])
 
 assert.strictEqual(staged(row), true, 'the row is staged in the committing callback')
 assert.strictEqual(maxHeightOf(row), '0px', 'the clamp lands before the first paint')
@@ -296,7 +301,7 @@ assert.strictEqual(heights.at(-1), 38, 'it lands exactly on the content height')
 // on the same pass, not applied at full value in the first frame.
 const margins = []
 const marginRow = makeRow(0, '0px')
-commitTo(scroller, [marginRow])
+commitTo(flow, [marginRow])
 frame()
 assert.strictEqual(maxHeightOf(marginRow), '0px')
 marginRow._height = 30
