@@ -7,6 +7,16 @@
 
 本版是一次**全量动画审计与逐帧性能修复**：在从本机 DSH 0.3.0-rc.4 解包并隔离运行的真实 Web 客户端里，对 19 个控制器、行生长、流式跟随、发送时间线、折叠、浮层、模型切换、设置页与生命周期逐项做真实浏览器、逐帧截图、rAF / CDP trace 验证，再用独立子代理复测。仍是单文件 `client.js`、零运行时依赖、19 个控制器，`engines.dsh` 保持 `^0.3.0-rc.1`。
 
+### 长上下文性能与动画协同（深度优化）
+
+- **自动离屏懒渲染**：长会话（flow ≥48 行）在发送或回合活跃期间自动在根节点挂 `data-dsm-lazy-live='on'`，仅对历史离屏行应用 `content-visibility:auto; contain-intrinsic-size:auto 140px`（`data-dsm-staged` 行排除，短会话/历史浏览不启用），回合结束、会话切换、卸载以及总开关/对话区/减少动态变化时立即移除。显式「对话行懒渲染」设置仍保持始终开启语义。
+- **答案行 Reserve & Lag（入场 + 增长）**：底部发送时，活跃助手行可从一开始就不再逐帧钳制 `max-height`/`margin-top`：让宿主一次性完成自然布局，ResizeObserver 只读 `borderBoxSize` 增量，把整段 320ms 余弦入场与后续 660ms 校准增长编码成一条合成器 WAAPI `linear()` 位移轨道（4ms 采样、整像素台阶，仅在有像素变化处写 stop）。之前每帧约 100–290 次整表重排 / 20 万像素级列布局 / 80ms `scrollHeight` 轮询改为 **0 次逐帧布局写、0 次强制读**；每块文本只创建/替换一条动画，不读 computed style，因为当前偏移由解析式计算。
+- **从整列收窄到答案行**：入场早期在 `.column` 上位移以保持旧内容不动；当助手行自身高度达到视口 85% 且顶部已滚出 220px 以上后，将仍在进行的揭示无缝迁移到该行自身的 `transform`（行级合成层，约 3000px 而非 20 万像素整列），其它行的交叉观察、样式与绘制不再随每帧位移参与。行 X 入场仍使用独立 `translate` 属性可与 `transform` 叠加；关闭/减少动态、不支持 WAAPI/`linear()` 或非底部位置自动退回原 clamp/rAF 路径。
+- **遮罩只在可见时存在**：`[data-dsm-staged]` 的底部渐隐 mask 拆到 `[data-dsm-stage-band]`，仅在渐变带真正大于约 0.05px 时挂载；持行/消退阶段移除，避免整个回合每帧重算并重绘整行 mask。`[data-dsm-reserve]` 关闭宿主 margin 过渡，避免 gap 二次缓动；停止观察时清理该行 attr/内联 margin/`will-change`。
+- **协同与清理**：合成器揭示/跟随共享 `.column` 的 `translate`/`transform` 提示但属性互不覆盖；行目标切换取消旧轨道并从解析当前 lag 起新轨；手势、wheel/pointer、总开关/chat/reduced 切换、会话切换、回合结束/1s watcher detach、dispose 都取消 WAAPI、断开 ResizeObserver、清除 attr/transform/`will-change` 并还原宿主滚动；`onMotionGateChange` 立即移除 `data-dsm-lazy-live`。发送输入框的 ghost/pin/collapse/bridge、Mermaid/折叠/浮层/模型等既有时间线保持不变。
+- **实测（隔离真实 DSH Web 0.3.0-rc.4，1440×900，headless Edge `--disable-frame-rate-limit --disable-gpu-vsync`，无 trace/profile）**：固定长会话 76 轮 / 313 行 / 滚动高度 243,344px（基线为 43 轮/178 行/138,185px）下，流式阶段从基线 **26.8fps** 提升到 **328.6fps 平均**（p50 1.2ms / p95 15.7ms / p99 17.1ms，652 帧中 133 帧 >3.33ms、13 帧 >16.7ms，最长 115.6ms）；300–1000ms 窗口 283.8fps、首 token 等待窗口 112fps、宿主提交窗口约 38fps。中间对照：显式懒渲染 182 行 150fps；关闭全部插件动效但强制离屏懒渲染的宿主地板（289 行）流式 424.5fps，仍有 126/844 帧 >3.33ms 和一次 95ms 长任务。
+- **诚实边界**：稳态流式平均 300fps 已达标，但“任何时刻零掉帧（包含发送提交、首 token 与宿主逐块 Markdown 更新）”插件层做不到：宿主提交本身有 80–100ms 级长任务与每块 15ms 级慢帧，关掉全部动效仍存在；实际显示器 240/259Hz，300fps 是取消限帧后的渲染循环能力指标，不是面板刷新率。后端独立性已验证：145 个流式块/3459 字符约 2.77s 由本地 mock 完成，其中 143 个 WS 数据帧在前端 >50ms gap 期间到达，后端进程未被前端动画阻塞。
+
 ### 行生长、流式输出与跟随
 
 - **逐字流式不再被旧高度裁剪**：流的 `MutationObserver` 补上 `characterData`，被钳制的尾部行在纯文本追加时也会标脏、重测并继续按 660ms 校准律生长；实测同一高度的最长裁剪停滞从 **766ms 降到约 49ms**，最大单帧高度步进约 9px，无回合末整段跳出。相同高度且未到 80ms 测量窗口时不会提前释放钳制。

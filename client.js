@@ -667,6 +667,16 @@ html[data-dsm-glass='off'] div[data-phase]:has(header[data-window-drag]) header[
      transition has to be off or every frame of the growth is re-smoothed into a
      160ms lag — the drift that reads as the transcript moving on its own. */
   transition: none !important;
+}
+
+[data-dsm-reserve] {
+  transition: none !important;
+}
+
+/* The bottom fade band is attached only while the band is actually painted.
+   A permanent mask forced every growth/measurement frame to re-evaluate and
+   repaint the mask; at zero band the gradient is a no-op visually. */
+[data-dsm-staged][data-dsm-stage-band] {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--dsm-stage-fade, 0px)), transparent 100%);
   mask-image: linear-gradient(to bottom, #000 calc(100% - var(--dsm-stage-fade, 0px)), transparent 100%);
   -webkit-mask-repeat: no-repeat;
@@ -780,11 +790,22 @@ html[data-dsm-chat='off'] [data-dsm-first-token] {
 /* Experimental lazy rows: the browser keeps an intrinsic placeholder for rows
    outside the viewport and renders them when they scroll back in. The auto
    keyword remembers each row's last rendered size, so heights do not jump
-   after the first visit. Off by default; the settings page toggles it. */
+   after the first visit.
+
+   Auto mode (data-dsm-lazy-live) is switched on only for long transcripts
+   while a send/turn is live. content-visibility:auto skips layout/style/
+   paint for the many offscreen rows, so the per-commit cost no longer grows
+   with the whole transcript. Staged rows are excluded because the stage
+   measures their own clamped geometry. The explicit setting still turns it on
+   for every row at all times. */
 html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-step-process-content]) > :is(
     [data-chat-flow-kind],
     [data-chat-group-key]
-  ) {
+  ),
+html[data-dsm-lazy-live='on'] :is([data-slot="conversation.chat.flow"], [data-step-process-content]) > :is(
+    [data-chat-flow-kind],
+    [data-chat-group-key]
+  ):not([data-dsm-staged]) {
   content-visibility: auto;
   contain-intrinsic-size: auto 140px;
 }
@@ -4866,6 +4887,11 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // layout, so the comparison is free.
         const value = `${Math.max(0, px).toFixed(2)}px`
         if (element.style.getPropertyValue('--dsm-stage-fade') === value) return
+        if (px > 0.05) {
+          if (!element.hasAttribute('data-dsm-stage-band')) element.setAttribute('data-dsm-stage-band', '')
+        } else if (element.hasAttribute('data-dsm-stage-band')) {
+          element.removeAttribute('data-dsm-stage-band')
+        }
         element.style.setProperty('--dsm-stage-fade', value)
       }
 
@@ -4884,6 +4910,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         element.style.removeProperty('margin-top')
         element.style.removeProperty('max-height')
         element.removeAttribute(STAGED)
+        element.removeAttribute('data-dsm-stage-band')
         // `height` is never written by this controller: the host's own fold
         // batch owns it inline on a row (`height`/`margin-top`/`opacity`), so
         // clearing it here would strand a fold that is mid-flight.
@@ -5052,6 +5079,20 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
             }
             const total = Math.max(item.total, item.revealed)
             if (!item.fadeOn && total > STAGE_FADE_MIN) item.fadeOn = true
+            // Once the 320ms entrance is complete, hand a live tail row to
+            // Reserve & Lag even while catch-up growth is still pending. The
+            // old clamp is removed now; its unrevealed remainder becomes the
+            // initial compositor lag, so the visible top-anchored slice does
+            // not move at the handoff. Waiting for the clamp to "settle" never
+            // happens during fast streaming (chunks keep it catching up) and
+            // blocked the zero-layout streaming path entirely.
+            const unrevealed = Math.max(0, total - item.revealed)
+            if (item.entered === true && total > 0 && unrevealed > 0.5
+              && reserveTailEligible(element)) {
+              item.revealed = total
+              switchToReserveTail(element, item, unrevealed)
+              continue
+            }
             // The gap is eased on the same pass as the height, so the row's
             // whole vertical contribution grows as one motion (see gapOf).
             // Keep the minimum-rate floor in real time (the old per-frame 0.12
@@ -5122,6 +5163,13 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
             // model can still append text to the same row, and releasing now
             // would make the next paragraph pop. The row stays managed until
             // the turn ends (or a newer row takes over).
+            if (!item.released && item.entered === true && total > 0
+              && reserveTailEligible(element)) {
+              item.revealed = total
+              item.gapShown = gap
+              switchToReserveTail(element, item)
+              continue
+            }
             if (!item.released && turnActive() && element.hasAttribute('data-chat-flow-kind')
               && now - (item.holdAt ?? now) < STAGE_HOLD_MAX) {
               item.revealed = total
@@ -5220,7 +5268,206 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           stage.owed = null
           return
         }
-        if (stage.owed.spacer.isConnected) stage.owed.spacer.style.height = `${remaining.toFixed(2)}px`
+        if (stage.owed.spacer.isConnected) {
+          const next = `${Math.round(remaining)}px`
+          if (stage.owed.spacer.style.height !== next) stage.owed.spacer.style.height = next
+        }
+      }
+
+      /** Stop observing the held row; any already-committed reveal lag decays on its own. */
+      function stopReserveTail() {
+        if (reserveTail === null) return
+        const current = reserveTail
+        reserveTail = null
+        try { current.element.removeAttribute('data-dsm-reserve') } catch { /* gone */ }
+        if (current.ownMargin === true) {
+          try { current.element.style.removeProperty('margin-top') } catch { /* gone */ }
+        }
+        try { current.ro.disconnect() } catch { /* already gone */ }
+      }
+
+      /**
+       * Whether the held tail row may switch from a per-frame max-height clamp
+       * to the layout-static Reserve & Lag path. Only at the floor: there the
+       * host follows every committed height with scrollTop and the compositor
+       * translate exactly reproduces the old visible reveal. Off the floor the
+       * content below the growing row would jump, so that path keeps the
+       * existing clamp.
+       */
+      function reserveTailEligible(element) {
+        if (off() || followOff() || document.hidden || glideMode !== 'style') return false
+        if (glideFlow === null || !glideFlow.isConnected || glideBox === null || !glideBox.isConnected) return false
+        if (glideScroller === null || !glideScroller.isConnected || scrollEl !== glideScroller) return false
+        if (bridge !== null || pendingBridge !== null || !turnActive()) return false
+        if (!element.hasAttribute('data-chat-flow-kind') || element.hasAttribute('data-chat-motion')) return false
+        if (glidePointer || performance.now() < glideUserUntil) return false
+        for (let sibling = element.nextElementSibling; sibling !== null; sibling = sibling.nextElementSibling) {
+          if (!sibling.hasAttribute('hidden') && sibling.hasAttribute('data-chat-flow-kind')) return false
+        }
+        return floorOf(glideScroller) - readTop(glideScroller) <= 12
+      }
+
+      /**
+       * Enter Reserve & Lag for a fully revealed held row.
+       *
+       * The row keeps its natural layout. Each later text commit is measured
+       * by a ResizeObserver after layout and before paint; its delta is added
+       * to the single compositor flow translate and then eased out on the same
+       * calibrated reveal law as the old max-height clamp. No per-frame max-
+       * height/margin writes, no forced scrollHeight reads, no repeated
+       * whole-transcript relayout while a long answer streams.
+       */
+      /** Feed one committed height delta into the compositor reveal or its rAF fallback. */
+      function addReserveLag(delta) {
+        if (!(delta > 0.5)) return
+        reserveWroteAt = performance.now()
+        if (animateReserveLag(delta)) return
+        revealLag += delta
+        if (glideFrame === 0) {
+          glideLast = 0
+          glideFrame = requestAnimationFrame(glideStep)
+        }
+      }
+
+      /** Observe the reserve row's natural layout height; no geometry is read in JS. */
+      function beginReserveObservation(element, initialHeight, ownMargin = false) {
+        if (typeof ResizeObserver !== 'function') return null
+        const entryRef = { element, height: initialHeight, ro: null, primed: false, ownMargin }
+        const observer = new ResizeObserver(entries => {
+          if (reserveTail !== entryRef) return
+          const entry = entries[entries.length - 1]
+          let size = 0
+          const box = entry !== undefined ? entry.borderBoxSize : null
+          if (box !== null && box !== undefined) {
+            const first = box[0] ?? box
+            size = typeof first.blockSize === 'number' ? first.blockSize : 0
+          }
+          if (!(size > 0.5) || !Number.isFinite(size)) {
+            try { size = element.getBoundingClientRect().height } catch { return }
+          }
+          maybeSwitchRevealToRow(element)
+          if (!entryRef.primed) {
+            entryRef.primed = true
+            const extra = size - entryRef.height
+            entryRef.height = size
+            if (extra > 0.5) addReserveLag(extra)
+            return
+          }
+          if (off() || followOff() || document.hidden || !element.isConnected
+            || glideFlow === null || !glideFlow.isConnected) {
+            stopReserveTail()
+            return
+          }
+          const delta = size - entryRef.height
+          entryRef.height = size
+          if (!(delta > 0.5)) return
+          PERF.trace('reserve.grow', `+${delta.toFixed(1)}`)
+          addReserveLag(delta)
+        })
+        entryRef.ro = observer
+        reserveTail = entryRef
+        element.setAttribute('data-dsm-reserve', '')
+        try { observer.observe(element, { box: 'border-box' }) } catch { observer.observe(element) }
+        return entryRef
+      }
+
+      function switchToReserveTail(element, item, initialLag = 0) {
+        stopReserveTail()
+        if (reserveTarget !== null) {
+          cancelReserveAnimations()
+          reserveTarget = null
+        }
+        const initial = Math.max(0, item.total)
+        stageEnd(element)
+        if (typeof ResizeObserver !== 'function') return
+        if (initialLag > 0.5) addReserveLag(initialLag)
+        beginReserveObservation(element, initial)
+        PERF.trace('reserve.begin', `${element.getAttribute('data-chat-flow-kind') || 'row'} ${Math.round(initial)}px`)
+      }
+
+      /**
+       * Start the live assistant row directly in the reserve path: natural
+       * layout once, initial lag held on the flow column, then one composited
+       * 320ms cosine reveal. This replaces the per-frame max-height clamp for
+       * the signature answer entrance; other row kinds keep the legacy stage.
+       */
+      function startReserveEntrance(element, total, gap) {
+        stopReserveTail()
+        if (reserveTarget !== null) {
+          cancelReserveAnimations()
+          reserveTarget = null
+        }
+        if (!canAnimateReveal()) return false
+        const initial = Math.max(0, total)
+        const margin = Math.max(0, gap)
+        try {
+          element.style.marginTop = `${margin}px`
+          beginReserveObservation(element, initial, true)
+          if (reserveTail === null) return false
+          const lag = initial + margin
+          if (lag > 0.5 && !startEntranceReveal(lag)) {
+            stopReserveTail()
+            return false
+          }
+        } catch {
+          stopReserveTail()
+          return false
+        }
+        PERF.trace('reserve.enter', `${Math.round(initial)}px`)
+        return true
+      }
+
+      /** Cosine 320ms entrance track on the column (or row once it covers the viewport). */
+      function startEntranceReveal(totalLag) {
+        const target = reserveTarget !== null && reserveTarget.isConnected ? reserveTarget : glideBox
+        if (target === null || !target.isConnected || typeof target.animate !== 'function') return false
+        const start = Math.max(1, Math.round(totalLag))
+        const duration = 320
+        let previous = 0
+        let lastShown = 0
+        const stops = ['0 0%']
+        for (let elapsed = 4; elapsed <= duration; elapsed += 4) {
+          const progress = elapsed / duration
+          const shown = Math.round(start * (0.5 - 0.5 * Math.cos(Math.PI * progress)))
+          if (shown === lastShown) continue
+          const percent = progress * 100
+          if (percent > 0 && percent < 100) stops.push(`${previous.toFixed(6)} ${percent.toFixed(4)}%`)
+          lastShown = shown
+          previous = shown / start
+          if (percent > 0 && percent <= 100) stops.push(`${previous.toFixed(6)} ${percent.toFixed(4)}%`)
+        }
+        if (previous < 1) stops.push(`${previous.toFixed(6)} 100%`)
+        stops.push('1 100%')
+        const easing = `linear(${stops.join(', ')})`
+        let animation = null
+        try {
+          animation = target.animate(
+            [{ transform: `translateY(${start}px)` }, { transform: 'translateY(0px)' }],
+            { duration, easing, fill: 'forwards' },
+          )
+        } catch { return false }
+        reserveAnims.add(animation)
+        reserveTrack = { animation, start, duration, startedAt: performance.now(), target, mode: 'entrance' }
+        if (target !== glideBox) {
+          reserveRowWill = target
+          target.style.willChange = 'transform'
+        }
+        syncLayerHint()
+        const done = () => {
+          if (!reserveAnims.delete(animation)) return
+          if (reserveTrack !== null && reserveTrack.animation === animation) reserveTrack = null
+          if (reserveRowWill === target && reserveAnims.size === 0) {
+            try { target.style.removeProperty('will-change') } catch { /* gone */ }
+            if (reserveRowWill === target) reserveRowWill = null
+          }
+          syncLayerHint()
+        }
+        animation.onfinish = () => {
+          done()
+          try { animation.cancel() } catch { /* already settled */ }
+        }
+        animation.oncancel = done
+        return true
       }
 
       /**
@@ -5461,7 +5708,11 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         })
         // Only the current tail row can still grow; a newer row takes over.
         releaseHeld(element)
+        if (element.getAttribute('data-chat-flow-kind') === 'assistant-step' && total > 0
+          && reserveTailEligible(element) && startReserveEntrance(element, total, gap)) return
+        stopReserveTail()
         element.setAttribute(STAGED, '')
+        element.removeAttribute('data-dsm-stage-band')
         // max-height, not height: the element keeps height:auto, so a child's
         // bottom margin still collapses through it exactly as it does when the
         // stage is removed — that is what stops the row from jumping by its
@@ -5499,6 +5750,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       }
 
       function stageClearAll() {
+        stopReserveTail()
         for (const element of [...stage.items.keys()]) stageEnd(element)
         stage.items.clear()
         stage.dirty.clear()
@@ -5588,6 +5840,29 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         liveCached = true
         liveCheckedAt = performance.now()
         liveUntil = liveCheckedAt + LIVE_TAIL_MS
+        syncLiveLazy(true)
+      }
+
+      /**
+       * Enable content-visibility for offscreen rows only on a long transcript
+       * and only while a send/turn is live. The browser then lays out, styles
+       * and paints only the rows near the viewport, so a 100k-px transcript no
+       * longer pays whole-transcript layout for every commit. Explicit
+       * `lazyRows=on` keeps the existing always-on rule; sessions that are
+       * short or idle keep native rendering untouched.
+       */
+      function syncLiveLazy(live) {
+        if (typeof document === 'undefined') return
+        const root = document.documentElement
+        if (root === null) return
+        const flow = boundFlowEl !== null && boundFlowEl.isConnected ? boundFlowEl : currentFlow()
+        const long = flow !== null && flow.isConnected && flow.childElementCount >= 48
+        const on = live === true && !off() && long && root.dataset.dsmLazyRows !== 'on'
+        if (on) {
+          if (root.dataset.dsmLazyLive !== 'on') root.dataset.dsmLazyLive = 'on'
+        } else if (root.hasAttribute('data-dsm-lazy-live')) {
+          root.removeAttribute('data-dsm-lazy-live')
+        }
       }
 
       function prepareBridge() {
@@ -6816,17 +7091,226 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       let glideVelocity = 0
       /** Last whole-pixel offset actually written to the DOM. */
       let glidePx = 0
+      /** Whether the flow box carries a temporary compositor hint. */
+      let glideWill = false
       let glideFrame = 0
       let glideLast = 0
       let glideTop = 0
       let glideUserUntil = 0
       let glidePointer = false
       let glideCleanup = null
+      /**
+       * Reserve & Lag ledger for the held streaming row.
+       *
+       * Once a row has played its 0→H entrance, text growth does not need a
+       * per-frame max-height/margin write (which relaid out the transcript and
+       * drove the host ResizeObserver/follow every frame). The row keeps its
+       * natural layout; a ResizeObserver delta is folded into this compositor
+       * translate and eased out on the same calibrated growth law. It shares
+       * the single flow-translate channel with the live follow.
+       */
+      let revealLag = 0
+      let reserveWroteAt = 0
+      /** @type {{ element: Element, height: number, ro: ResizeObserver, primed: boolean } | null} */
+      let reserveTail = null
+      /** Additive compositor animations currently carrying reserve-reveal lag. */
+      const reserveAnims = new Set()
+      let additiveChecked = false
+      let additiveOk = false
+      /** Analytic state of the single `linear()` reveal animation. */
+      let reserveTrack = null
+      /** Transform target for the reveal: flow box initially, active row once it covers the viewport. */
+      let reserveTarget = null
+      let reserveRowWill = null
 
       const glideLive = () => glideFlow !== null && glideFlow.isConnected
         && glideScroller !== null && glideScroller.isConnected
         && !document.hidden && !off() && !followOff() && !viewportHeld()
         && bridge === null && pendingBridge === null && turnActive()
+
+      /** Keep the flow box on one compositor layer while any transform is moving. */
+      function syncLayerHint() {
+        if (glideBox === null || glideMode !== 'style') return
+        const onFlow = reserveAnims.size > 0 && (reserveTarget === null || reserveTarget === glideBox)
+        const need = glidePx !== 0 || onFlow
+        if (need === glideWill) return
+        glideWill = need
+        if (need) glideBox.style.willChange = 'transform'
+        else glideBox.style.removeProperty('will-change')
+      }
+
+      function cancelReserveAnimations() {
+        reserveTrack = null
+        if (reserveRowWill !== null) {
+          try { reserveRowWill.style.removeProperty('will-change') } catch { /* gone */ }
+          reserveRowWill = null
+        }
+        if (reserveAnims.size === 0) { syncLayerHint(); return }
+        for (const animation of [...reserveAnims]) {
+          try { animation.cancel() } catch { /* already settled */ }
+        }
+        reserveAnims.clear()
+        syncLayerHint()
+      }
+
+      /** Test the composited linear() transform track once; fall back if unsupported. */
+      function canAnimateReveal() {
+        if (additiveChecked) return additiveOk
+        additiveChecked = true
+        additiveOk = false
+        if (glideMode !== 'style' || glideBox === null || typeof glideBox.animate !== 'function') return false
+        try {
+          const probe = glideBox.animate(
+            [{ transform: 'translateY(1px)' }, { transform: 'translateY(0px)' }],
+            { duration: 1, easing: 'linear(0, 1)', fill: 'forwards' },
+          )
+          additiveOk = probe.effect !== null && probe.effect !== undefined
+          probe.cancel()
+        } catch { additiveOk = false }
+        return additiveOk
+      }
+
+      /** Analytic lag of the single reveal track at the elapsed time. */
+      function reserveTrackLag(elapsed) {
+        if (reserveTrack === null) return 0
+        if (reserveTrack.mode === 'entrance') {
+          const progress = Math.min(1, Math.max(0, elapsed / reserveTrack.duration))
+          const shown = Math.round(reserveTrack.start * (0.5 - 0.5 * Math.cos(Math.PI * progress)))
+          return Math.max(0, reserveTrack.start - shown)
+        }
+        const sample = 4
+        let lag = reserveTrack.start
+        let spent = 0
+        while (lag >= 0.6 && spent + sample <= elapsed && spent < reserveTrack.duration) {
+          const minRate = 1 - Math.pow(1 - STAGE_MIN_RATE, sample / 16.6667)
+          const rate = Math.min(1, Math.max(revealRate(lag, sample), minRate))
+          lag *= 1 - rate
+          spent += sample
+        }
+        return lag >= 0.6 ? lag : 0
+      }
+
+      /** Start a single linear() reveal track from the given whole-pixel lag. */
+      function startRevealTrack(value) {
+        const target = reserveTarget !== null && reserveTarget.isConnected ? reserveTarget : glideBox
+        if (target === null || !target.isConnected || typeof target.animate !== 'function' || !(value > 0.5)) return false
+        const start = Math.max(1, Math.round(value))
+        let lag = start
+        let elapsed = 0
+        const sample = 4
+        const maxDuration = 950
+        const times = []
+        const values = []
+        while (lag >= 0.6 && elapsed < maxDuration) {
+          const minRate = 1 - Math.pow(1 - STAGE_MIN_RATE, sample / 16.6667)
+          const rate = Math.min(1, Math.max(revealRate(lag, sample), minRate))
+          lag *= 1 - rate
+          elapsed += sample
+          if (elapsed >= maxDuration || lag < 0.6) break
+          times.push(elapsed)
+          values.push(Math.round(lag))
+        }
+        const duration = Math.max(sample, Math.min(maxDuration, Math.round(elapsed)))
+        let previous = 0
+        let lastValue = start
+        const stops = ['0 0%']
+        for (let index = 0; index < times.length; index += 1) {
+          if (values[index] === lastValue) continue
+          const percent = Math.min(100, (times[index] / duration) * 100)
+          if (percent > 0 && percent < 100) stops.push(`${previous.toFixed(6)} ${percent.toFixed(4)}%`)
+          lastValue = values[index]
+          previous = 1 - lastValue / start
+          if (percent > 0 && percent <= 100) stops.push(`${previous.toFixed(6)} ${percent.toFixed(4)}%`)
+        }
+        if (previous < 1) {
+          stops.push(`${previous.toFixed(6)} 100%`)
+          stops.push('1 100%')
+        } else {
+          stops.push('1 100%')
+        }
+        const easing = `linear(${stops.join(', ')})`
+        let animation = null
+        try {
+          animation = target.animate(
+            [{ transform: `translateY(${start}px)` }, { transform: 'translateY(0px)' }],
+            { duration, easing, fill: 'forwards' },
+          )
+        } catch { return false }
+        reserveAnims.add(animation)
+        reserveTrack = { animation, start, duration, startedAt: performance.now(), target, mode: 'growth' }
+        if (target !== glideBox) {
+          reserveRowWill = target
+          target.style.willChange = 'transform'
+        }
+        syncLayerHint()
+        const done = () => {
+          if (!reserveAnims.delete(animation)) return
+          if (reserveTrack !== null && reserveTrack.animation === animation) reserveTrack = null
+          if (reserveRowWill === target && reserveAnims.size === 0) {
+            try { target.style.removeProperty('will-change') } catch { /* gone */ }
+            if (reserveRowWill === target) reserveRowWill = null
+          }
+          syncLayerHint()
+        }
+        animation.onfinish = () => {
+          done()
+          try { animation.cancel() } catch { /* already settled */ }
+        }
+        animation.oncancel = done
+        return true
+      }
+
+      /**
+       * Carry committed text growth on the compositor as one transform track.
+       *
+       * The track starts at the current reveal offset plus the new delta and
+       * uses a two-keyframe transform with a sampled linear() step easing
+       * (4ms whole-pixel samples of the calibrated catch-up law). Previous
+       * track state is computed analytically, so a chunk never reads layout
+       * or computed style. Early on the target is the flow column; once the
+       * active row itself covers the viewport, the same translate moves only
+       * that row, keeping the compositor layer small and all other rows out
+       * of its intersection/paint path. Returns false when WAAPI/linear() is
+       * unavailable so the caller keeps the rAF reveal-lag fallback.
+       */
+      function animateReserveLag(delta) {
+        if (!(delta > 0.5) || !canAnimateReveal()) return false
+        const target = reserveTarget !== null && reserveTarget.isConnected ? reserveTarget : glideBox
+        if (target === null || !target.isConnected) return false
+        let carried = 0
+        if (reserveTrack !== null) {
+          carried = reserveTrackLag(performance.now() - reserveTrack.startedAt)
+        }
+        cancelReserveAnimations()
+        return startRevealTrack(carried + delta)
+      }
+
+      /** Move an in-flight reveal from the flow column onto the covering active row. */
+      function switchRevealToRow(element) {
+        if (reserveTarget === element || element === null || !element.isConnected) return
+        const carried = reserveTrack !== null ? reserveTrackLag(performance.now() - reserveTrack.startedAt) : 0
+        cancelReserveAnimations()
+        reserveTarget = element
+        if (carried > 0.5) startRevealTrack(carried)
+      }
+
+      /**
+       * Once the streaming row is tall enough to fill the viewport and has
+       * scrolled past the previous rows, translating that row alone is
+       * visually identical to translating the whole column at the tail. The
+       * layer is a few thousand pixels instead of the whole 100k+px transcript
+       * and offscreen rows no longer participate in its per-frame transform.
+       */
+      function maybeSwitchRevealToRow(element) {
+        if (reserveTarget === element) return
+        if (glideMode !== 'style' || glideScroller === null || !glideScroller.isConnected) return
+        const view = glideScroller.getBoundingClientRect()
+        if (!(view.height > 200)) return
+        const rect = element.getBoundingClientRect()
+        if (rect.height >= view.height * 0.85 && rect.top <= view.top - 220 && rect.bottom >= view.bottom - 4) {
+          switchRevealToRow(element)
+        }
+      }
 
       function applyGlide() {
         if (glideFlow === null) return
@@ -6834,12 +7318,15 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // compositor layer at a half-pixel offset and the browser resamples the
         // text on it: that is the soft, shimmering type seen while the viewport
         // was gliding, not a font or antialiasing setting.
-        const px = glideOffset < 0.5 ? 0 : Math.round(glideOffset)
+        const total = glideOffset + revealLag
+        const px = total < 0.5 ? 0 : Math.round(total)
         if (px === 0) {
           glideOffset = 0
           glideVelocity = 0
+          if (total < 0.5) revealLag = 0
           if (glidePx === 0) return
           glidePx = 0
+          syncLayerHint()
           if (glideMode === 'style') {
             if (glideBox !== null) glideBox.style.removeProperty('translate')
           } else {
@@ -6853,7 +7340,10 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         if (px === glidePx) return
         glidePx = px
         if (glideMode === 'style') {
-          if (glideBox !== null) glideBox.style.translate = `0 ${px}px`
+          if (glideBox !== null) {
+            syncLayerHint()
+            glideBox.style.translate = `0 ${px}px`
+          }
         } else {
           glideFlow.style.setProperty('--dsm-flow-glide', `${px}px`)
         }
@@ -6866,26 +7356,50 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
 
       function resetGlide() {
         stopGlideFrame()
+        stopReserveTail()
+        cancelReserveAnimations()
+        reserveTarget = null
         glideOffset = 0
         glideVelocity = 0
+        revealLag = 0
         applyGlide()
       }
 
       function glideStep(now) {
         glideFrame = 0
-        if (!glideLive()) { resetGlide(); return }
+        if (glideFlow === null || !glideFlow.isConnected
+          || glideScroller === null || !glideScroller.isConnected || off()) {
+          resetGlide()
+          return
+        }
         const dt = glideLast === 0 ? 16 : Math.min(64, Math.max(1, now - glideLast))
         glideLast = now
-        // x(t) = (x0 + (v0 + omega*x0)t) * exp(-omega*t)
-        // v(t) = (v0 - omega*(v0 + omega*x0)t) * exp(-omega*t)
-        const seconds = dt / 1000
-        const x0 = glideOffset
-        const v0 = glideVelocity
-        const momentum = v0 + GLIDE_OMEGA * x0
-        const envelope = Math.exp(-GLIDE_OMEGA * seconds)
-        glideOffset = (x0 + momentum * seconds) * envelope
-        glideVelocity = (v0 - GLIDE_OMEGA * momentum * seconds) * envelope
-        if (!(glideOffset >= 0.6)) { resetGlide(); return }
+        if (glideLive() && !glidePointer && now >= glideUserUntil) {
+          // x(t) = (x0 + (v0 + omega*x0)t) * exp(-omega*t)
+          // v(t) = (v0 - omega*(v0 + omega*x0)t) * exp(-omega*t)
+          const seconds = dt / 1000
+          const x0 = glideOffset
+          const v0 = glideVelocity
+          const momentum = v0 + GLIDE_OMEGA * x0
+          const envelope = Math.exp(-GLIDE_OMEGA * seconds)
+          glideOffset = (x0 + momentum * seconds) * envelope
+          glideVelocity = (v0 - GLIDE_OMEGA * momentum * seconds) * envelope
+        } else {
+          glideOffset = 0
+          glideVelocity = 0
+        }
+        if (!(glideOffset >= 0.6)) { glideOffset = 0; glideVelocity = 0 }
+        if (revealLag >= 0.5) {
+          const minRate = 1 - Math.pow(1 - STAGE_MIN_RATE, dt / 16.6667)
+          const rate = Math.min(1, Math.max(revealRate(revealLag, dt), minRate))
+          revealLag *= 1 - rate
+          if (revealLag < 0.6) revealLag = 0
+        }
+        if (!(glideOffset >= 0.6 || revealLag >= 0.6)) {
+          applyGlide()
+          glideLast = 0
+          return
+        }
         applyGlide()
         glideFrame = requestAnimationFrame(glideStep)
       }
@@ -6909,7 +7423,9 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // felt while an answer streams, and the reason the whole column sat on
         // a fractional translate. Only jumps the stage did not produce are
         // worth gliding.
-        if (performance.now() - stageWroteAt < GLIDE_OURS_MS) return
+        const now = performance.now()
+        if (now - stageWroteAt < GLIDE_OURS_MS) return
+        if (reserveWroteAt > 0 && now - reserveWroteAt < GLIDE_OURS_MS) return
         const delta = top - previous
         // A huge downward move is a jump or a restore, never the tail follow.
         if (delta > 320) { resetGlide(); return }
@@ -7020,6 +7536,8 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           glideFlow.removeAttribute('data-dsm-flow-glide')
         }
         if (glideBox !== null && glideBox !== glideFlow) glideBox.style.removeProperty('translate')
+        if (glideBox !== null) glideBox.style.removeProperty('will-change')
+        glideWill = false
         if (glideFlow !== null) glideFlow.style.removeProperty('translate')
         glidePx = 0
         glideFlow = null
@@ -7507,6 +8025,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           return
         }
         flowTries = 0
+        if (flow !== boundFlowEl) syncLiveLazy(false)
         boundFlowEl = flow
         attachScroller(nextScroller)
         attachGlide()
@@ -7559,6 +8078,8 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           if (replaced) return
           PERF.frame('flow:mutate')
           PERF.count('flow:mutate', records.length)
+          if (!off() && document.documentElement.dataset.dsmLazyLive !== 'on'
+            && boundFlowEl.childElementCount >= 48 && turnActive()) syncLiveLazy(true)
           if (stage.items.size > 0 && !off()) {
             for (const record of records) {
               const node = record.target
@@ -7940,6 +8461,8 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
        */
       function onMotionGateChange() {
         if (!off()) return
+        syncLiveLazy(false)
+        if (reserveTail !== null || revealLag > 0.5 || reserveAnims.size > 0) resetGlide()
         if (stage.items.size > 0 || stage.dirty.size > 0) stageClearAll()
         if (heightAnim !== null || composerPin !== null) cancelCardHeight()
         cancelSettleGlide()
@@ -8025,10 +8548,12 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // The row stage holds the live tail row clamped so later text keeps
         // playing. Once the turn is over (including its 4s tail) the clamp and
         // the smoother must go, or a finished row would swallow future growth.
-        if (turnActive()) ensureGlide()
+        const liveNow = turnActive()
+        syncLiveLazy(liveNow)
+        if (liveNow) ensureGlide()
         else detachGlide()
-        if (!turnActive()) releaseHeld()
-        if (turnActive() && stage.items.size === 0
+        if (!liveNow) releaseHeld()
+        if (liveNow && stage.items.size === 0
           && switchAt !== 0 && performance.now() - switchAt < 3000) adoptLiveRow()
       }, 1000)
       return () => {
@@ -8049,6 +8574,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         document.removeEventListener('input', onDraftInput, true)
         document.removeEventListener('click', onClick, true)
         if (flowObserver !== null) flowObserver.disconnect()
+        syncLiveLazy(false)
         if (buttonObserver !== null) buttonObserver.disconnect()
         if (resize !== null) resize.disconnect()
         detachScroller()

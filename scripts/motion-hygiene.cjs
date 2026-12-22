@@ -93,6 +93,18 @@ assert.ok(source.includes("const turnTrigger = target.closest('[data-turn-trigge
 assert.ok(source.includes('toggle.parentElement !== turnTrigger'), 'only the trigger header button toggles its section, not nested body controls')
 assert.ok(source.includes('prepareCardOverlay(turnTrigger, toggle)'), 'closing a trigger preserves its body through a transient overlay')
 assert.ok(source.includes('cloned = cloned.children[path[index]]'), 'trigger overlay hides the cloned header button while keeping its flow space')
+assert.ok(source.includes("html[data-dsm-lazy-live='on']") && source.includes("):not([data-dsm-staged])"), 'long live transcripts lazily contain offscreen rows but never a staged row')
+assert.ok(source.includes('function syncLiveLazy(live)'), 'auto lazy rows are gated to long live transcripts and removed afterwards')
+assert.ok(source.includes('[data-dsm-staged][data-dsm-stage-band]') && source.includes("element.removeAttribute('data-dsm-stage-band')"), 'stage fade mask is attached only while the band is painted')
+assert.ok(source.includes('function startReserveEntrance(element, total, gap)'), 'assistant row can enter directly through the layout-static reserve path')
+assert.ok(source.includes('function beginReserveObservation(element, initialHeight, ownMargin = false)'), 'reserve growth is fed by ResizeObserver border-box records, not scrollHeight polling')
+assert.ok(source.includes('function switchRevealToRow(element)') && source.includes('function maybeSwitchRevealToRow(element)'), 'reveal moves from the flow column onto the covering active row')
+assert.ok(source.includes('easing = `linear(${stops.join(\', \')})`'), 'reserve reveal is one composited linear() transform track')
+assert.ok(source.includes("if (reserveTail !== null || revealLag > 0.5 || reserveAnims.size > 0) resetGlide()"), 'motion gates cancel active reserve animations')
+{
+  const resetBody = source.slice(source.indexOf('function resetGlide()'), source.indexOf('function glideStep('))
+  assert.ok(resetBody.includes('reserveTarget = null') && resetBody.includes('cancelReserveAnimations()'), 'glide reset detaches the row reveal target and its WAAPI tracks')
+}
 const flushStart = source.indexOf('      function flush() {', source.indexOf('function applyTurn'))
 const flushEnd = source.indexOf('      function queue(', flushStart)
 assert.ok(source.slice(flushStart, flushEnd).includes('if (pinMs > 0) startFloorPin(pinViewport, pinMs)'))
