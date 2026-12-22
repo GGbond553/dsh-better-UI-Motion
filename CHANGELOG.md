@@ -3,6 +3,22 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.2.8] — 2026-12-22
+
+本版专门修复 macOS 上的两处输入框适配问题，并补齐对应回归断言；仍是单文件 `client.js`、零运行时依赖、19 个控制器，`engines.dsh` 兼容范围不变。
+
+### 修复：浅色主题输入框失焦后透明玻璃消失
+
+- **根因**：宿主输入框的 `.card` 与插件 `[data-composer-card]` 选择器优先级相同，而宿主样式表可能在插件之后注入。未聚焦时的浅色规则被宿主不透明的 `background` / `box-shadow` 简写覆盖；`:focus-within` 和 `body[data-ds-dark-theme] [data-composer-card]` 优先级更高，所以只剩聚焦态和深色主题正常。
+- **修复**：输入框的半透明底色、渐变、`backdrop-filter`、阴影，以及深色和聚焦态的底色覆盖都固定为 `!important`，不再由样式注入先后决定玻璃是否存在。关闭「玻璃外观」时仍整体撤掉填充、滤镜、阴影与光边，恢复宿主不透明输入框。
+- **验证**：在隔离的真实 DSH Web `0.3.0-rc.4` 页面中，修复前浅色失焦计算样式为纯白 `rgb(255, 255, 255)`；修复后浅色失焦为 40% 半透明 + 渐变 + `blur(8px) saturate(1.3)`，聚焦为 46%，深色维持 32%，关闭玻璃后 `backdrop-filter` 为 `none`。
+
+### 修复：中文输入法按 Enter 确认英文时误触发发送动画
+
+- **根因**：发送时间线在文档捕获阶段看到 Enter 就隐藏真实编辑框、克隆草稿并播放文字上移的发送幽灵，没有过滤输入法合成状态。中文输入法内输入英文候选并按 Enter 确认时，宿主不发送消息，但插件误播发送动画，导致输入法状态错乱。
+- **修复**：新增统一的 `createImeGuard()`，同时供发送时间线与「正在等待输出」提示使用。它识别 `event.isComposing`、旧版 `keyCode / which === 229`、`compositionstart` 到 `compositionend` 的整个合成期，并与宿主 keymap 一样保留 `compositionend` 后 10ms 尾窗，覆盖 WebKit/Safari 在合成结束后才送达关闭 Enter 的事件顺序；`focusout` 会释放未正常收到 `compositionend` 的合成状态，避免守卫永久锁死。真正发送的 Enter 在尾窗之外仍正常触发发送动画。
+- **验证**：`scripts/send-view.cjs` 新增合成期 Enter、`compositionend` 后紧接的普通 Enter、无合成事件的 `keyCode 229`、`focusout` 解锁，以及尾窗后真实 Enter 仍播放发送幽灵的断言；`scripts/motion-hygiene.cjs` 增加玻璃声明与输入法守卫的静态检查。在真实隔离 DSH Web 中模拟三类输入法事件，编辑框保持可见、发送幽灵与发送占位均为 0；普通 Enter 仍生成发送幽灵。本机为 Windows，macOS Apple 原生输入法的最终手感仍需在 Mac 真机确认。
+
 ## [1.2.7] — 2026-12-19
 
 本版把**物理手感、编排纪律与性能预算**落到插件自己的单文件引擎里：变的是运动本身，不是换皮或堆特效。弹簧、临界跟随与热路径优化均为本插件原创实现，不引入第三方运行时代码或素材。

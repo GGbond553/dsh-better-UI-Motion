@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// v1.2.7 pure-math checks. These execute the real springEasing() source from
+// Pure-math checks. These execute the real springEasing() source from
 // client.js in a VM and a reference evaluation of the shipped follower law.
 // They are analytic/model checks, NOT browser frame-rate measurements.
 const assert = require('node:assert')

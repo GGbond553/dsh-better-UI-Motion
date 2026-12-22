@@ -265,6 +265,7 @@ api.apply(ctx)
 const FLOOR = 2400 - 640
 const hasShim = () => Object.prototype.hasOwnProperty.call(scroller, 'scrollTop')
 const spacerCount = () => seat.children.filter(node => node.hasAttribute('data-dsm-send-spacer')).length
+const overlayCount = () => body.children.filter(node => node.hasAttribute('data-dsm-send-overlay')).length
 
 /** The flow observer the send controller binds, so rows can be delivered. */
 const flowObserver = observers.find(observer => observer.target === scroller
@@ -286,24 +287,47 @@ function deliverUserRow () {
   return row
 }
 
+/** Dispatch one keyboard gesture to every document-capture listener. */
+function pressKey (init) {
+  const event = {
+    type: 'keydown',
+    key: 'Enter',
+    shiftKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    isComposing: false,
+    keyCode: 13,
+    which: 13,
+    target: editor,
+    defaultPrevented: false,
+    preventDefault () { this.defaultPrevented = true },
+    ...init,
+  }
+  const handlers = listeners.get('keydown') ?? []
+  assert.ok(handlers.length > 0, 'the send controller listens for keydown')
+  for (const handler of handlers) handler(event)
+  return event
+}
+
+/** IME composition events reach every document-capture listener. */
+function dispatchComposition (type) {
+  const handlers = listeners.get(type) ?? []
+  assert.ok(handlers.length >= 2, `composition guard listens for ${type}`)
+  for (const handler of handlers) handler({ type, target: editor })
+}
+
+/** Moving focus out closes a composition the engine never ended cleanly. */
+function dispatchFocusOut () {
+  const handlers = listeners.get('focusout') ?? []
+  assert.ok(handlers.length >= 2, 'composition guard releases on focusout')
+  for (const handler of handlers) handler({ type: 'focusout', target: editor })
+}
+
 /** Enter in the composer: the gesture the send controller hooks. */
 async function send () {
   editor.textContent = 'hello'
-  const handlers = listeners.get('keydown') ?? []
-  assert.ok(handlers.length > 0, 'the send controller listens for keydown')
-  for (const handler of handlers) {
-    handler({
-      type: 'keydown',
-      key: 'Enter',
-      shiftKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      altKey: false,
-      target: editor,
-      defaultPrevented: false,
-      preventDefault () { this.defaultPrevented = true },
-    })
-  }
+  pressKey({})
   // The host empties the draft in the same commit.
   editor.textContent = ''
   await sleep(0)
@@ -311,6 +335,39 @@ async function send () {
 
 async function main () {
   assert.strictEqual(FLOOR, 1760)
+
+  /* --- IME candidate-confirming Enter must never own the send timeline -- */
+
+  const sendIdle = label => {
+    assert.notStrictEqual(editor.style.visibility, 'hidden', `${label}: the send ghost did not hide the editor`)
+    assert.strictEqual(spacerCount(), 0, `${label}: no collapse reservation was inserted`)
+    assert.strictEqual(hasShim(), false, `${label}: no viewport claim was installed`)
+    assert.strictEqual(overlayCount(), 0, `${label}: no upward send ghost was appended`)
+  }
+  editor.textContent = 'name'
+  dispatchComposition('compositionstart')
+  // 1. The candidate list is open; Enter is the IME's keydown.
+  pressKey({ isComposing: true, keyCode: 229, which: 229 })
+  await sleep(0)
+  sendIdle('during composition')
+  // 2. WebKit/Safari ordering: compositionend first, then the closing Enter
+  //    with isComposing=false and keyCode=13. The short tail still owns it.
+  dispatchComposition('compositionend')
+  pressKey({ isComposing: false, keyCode: 13, which: 13 })
+  await sleep(0)
+  sendIdle('closing Enter after compositionend')
+  // 3. Legacy keyCode 229 with no composition events at all.
+  clock += 11
+  pressKey({ isComposing: false, keyCode: 229, which: 229 })
+  await sleep(0)
+  sendIdle('legacy keyCode 229')
+  // 4. A replaced/unmounted editor may never deliver compositionend; losing
+  //    focus must not leave the guard latched for the rest of the session.
+  dispatchComposition('compositionstart')
+  dispatchFocusOut()
+  clock += 11
+  // 5. A bare Enter shortly afterwards is a real send again. (This is the
+  //    same tail duration the host keymap uses, so animation and submit agree.)
 
   /* --- 0. a send that starts at the tail ends at the tail -------------- */
 
@@ -400,6 +457,15 @@ async function main () {
   documentElement.dataset.dsmSendScroll = 'smooth'
   await send()
   assert.strictEqual(hasShim(), false, 'nothing to own when the reader is at the floor')
+
+  /* --- 4. the IME tail expires; a later real Enter still animates ------- */
+
+  const overlaysBefore = overlayCount()
+  editor.textContent = 'name'
+  pressKey({ isComposing: false, keyCode: 13, which: 13 })
+  await sleep(0)
+  assert.strictEqual(overlayCount(), overlaysBefore + 1, 'a real Enter after the IME window still plays the send ghost')
+  assert.strictEqual(editor.style.visibility, 'hidden', 'and hides the live editor while the ghost plays')
 
   /* --- teardown -------------------------------------------------------- */
 

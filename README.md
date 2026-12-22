@@ -104,7 +104,7 @@
 | 切回正在输出的对话 | 识别当前回合，认领尾部行并继续跟随/生长，不重播历史 |
 
 动效的完整参数在下一节。**CSS / WAAPI 令牌驱动的动效随「动效强度」缩放；行舞台、发送桥、
-输出跟随等由宿主布局时钟驱动的主时间线保持标定值**，这是 v1.2.7 起明确的边界。
+输出跟随等由宿主布局时钟驱动的主时间线保持标定值**，这是当前版本明确的边界。
 系统开启「减少动态效果」时只保留静态外观，不再启动装饰性动画或高度展开。
 
 ---
@@ -297,12 +297,14 @@
 | todo / dock 面板 | 330ms | `ease-out` |
 | 等待输出呼吸 | 1400ms 循环 | `ease-in-out` |
 
-### 12. v1.2.7 · 更真的手感，更顺的跟随，更轻的诊断
+### 12. 手感、兼容性与输入边界：更真的手感、更顺的跟随、更轻的诊断
 
 这一版把「动效即材质、物理而非装饰」的手感追求落到插件自己的单文件引擎里：只做适合聊天界面的
 克制运动，不引入 WebGL / Canvas 展台，也不把物理做成喧宾夺主的弹跳。下面每项都是本插件真实运行、
 可量化或用成片帧复核的实现。
 
+- **输入框玻璃不再随失焦消失**：浅色主题未聚焦时，宿主后注入的输入框样式曾以同优先级覆盖玻璃底；现在半透明填充、渐变、模糊与阴影不再由样式注入顺序决定。深色主题、聚焦提亮与关闭玻璃的行为保持不变。
+- **输入法确认不再误触发送动画**：新增 `createImeGuard()`，覆盖合成期、旧版 `keyCode 229` 与 WebKit/Safari 合成结束后 10ms 尾窗内的关闭 Enter；确认候选时不会隐藏真实编辑框或播放文字上移幽灵，真正的 Enter 发送仍正常播放。
 - **真实阻尼弹簧，不是更夸张的回弹**：在模块求值时闭式求解二阶阻尼谐振子
   `m·x″ + c·x′ + k·x = 0`，把位移采样成 CSS `linear()`，由浏览器合成/过渡播放，不增加逐帧 JS。
   两个令牌共用刚度 420：`--dsm-ease-spring-tap`（阻尼 32，ζ≈0.781，过冲约 1.97%，430ms）
@@ -343,7 +345,7 @@
 动效谁都能加，难的是**不抖、不卡、不抢**。这个插件为此守了这些规矩：
 
 1. **布局读写严格分离。** 一批里先把所有要测的元素读完，再统一写；生长阶段逐帧推进，
-   只有整像素变化才写高度，重新测量有 80ms 节流，v1.2.7 起全部到期测量也集中在写之前。
+   只有整像素变化才写高度，重新测量有 80ms 节流，全部到期测量集中在写之前。
    一次发送曾经会排 160 个候选、单帧 40ms，现在准入批最多一次布局，逐帧写入用整像素去重。
 2. **不制造新的布局。** 行入场只写 `max-height`，裁剪用 `mask-image`；不写
    `height`、不用 `overflow`，所以子元素的外边距、粘性定位和宿主完全一致。
@@ -376,18 +378,18 @@
 打开 **插件 → 添加插件**，把这一行粘进「包名或地址」：
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.7/dsh-better-ui-motion-1.2.7.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.8/dsh-better-ui-motion-1.2.8.tgz
 ```
 
-它只下载 140 KB 的预编译包，不克隆仓库。粘仓库地址
+它只下载约 1.2 MB 的预编译包，不克隆仓库。粘仓库地址
 `https://github.com/GGbond553/dsh-better-UI-Motion` 也能装，但那会拉整仓
 （图标和文档都在里面，明显更慢）。
 
 安装后**完全退出 DSH 再启动**（不是刷新页面）。首次启动会在控制台看到：
 
 ```
-[dsh-better-ui-motion] v1.2.7 module evaluated
-[dsh-better-ui-motion] v1.2.7 active (19 controllers)
+[dsh-better-ui-motion] v1.2.8 module evaluated
+[dsh-better-ui-motion] v1.2.8 active (19 controllers)
 ```
 
 ### 方式二：插件市场
@@ -397,18 +399,18 @@ https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.7/dsh-b
 再启动。
 
 > 市场目录由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
-> 驱动，收录还在审核队列里；现在搜不到是正常的，先用方式一。
+> 驱动；如果暂时还没搜到，请先用方式一安装预编译包。
 
 ### 方式三：命令行（仅 cmd / PowerShell）
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.7/dsh-better-ui-motion-1.2.7.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.8/dsh-better-ui-motion-1.2.8.tgz
 ```
 
 Git Bash、MSYS 这类终端不按 `PATHEXT` 找无扩展名的 `dsh`，命令名要带扩展名：
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.7/dsh-better-ui-motion-1.2.7.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.8/dsh-better-ui-motion-1.2.8.tgz
 ```
 
 四个会让它「看起来是坏的」的地方：
@@ -417,7 +419,7 @@ dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-
 - `--profile desktop` 只认桌面端自带的那份 CLI。如果你的 PATH 里排前面的是独立 npm 版
   `@deepseek-ai/dsh`，会得到 `error: profile "desktop" is managed exclusively by the
   Electron application` —— 那是设计如此，改用方式一。
-- GitHub 直连不稳时 pnpm 会 `ECONNRESET` 重试，140 KB 也可能要几分钟（本机实测 2 分
+- GitHub 直连不稳时 pnpm 会 `ECONNRESET` 重试，约 1.2 MB 的预编译包也可能要几分钟（本机实测 2 分
   05 秒）。别中途 Ctrl+C；断了重跑同一条命令即可。
 - 仓库已经用 `link:` 装过（本机开发），这条命令会把 `link:` 换成发布包。
 
@@ -514,7 +516,7 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
 
 ## 性能
 
-- 历史实测中插件自身回调 **≤0.3ms**；行舞台一个完整轮的批处理约 2.6–6.8ms。这是 v1.2.7 之前的开发者测量基线，本版另以结构性回归和真实 Web 录制验证，不把旧数字冒充升级后的手机帧率。
+- 历史实测中插件自身回调 **≤0.3ms**；行舞台一个完整轮的批处理约 2.6–6.8ms。这是早期开发者测量基线，本版另以结构性回归和真实 Web 核验，不把旧数字冒充升级后的手机帧率。
 - 平滑跟随只在活跃回合运行：一个 rAF 写入、解析临界阻尼（ω=22.22 rad/s，等价平均滞后时间常数 90ms），不读布局；位移与速度连续推进，整像素去重后同一像素最多写一次；回合结束即停止并同时清零位移、速度，还原宿主滚动。
 - **默认发送零诊断成本**：不启动 100ms 采样 interval、不分配批次诊断数组、不同步写 `localStorage`；仅当显式打开调试标记才收集。`stageTick` 的到期高度测量先统一读完，再进入写入循环。
 - 浮层入场只做位移/缩放，不在玻璃祖先上做 opacity；退场克隆有 600 节点 /
@@ -538,7 +540,7 @@ git clone https://github.com/GGbond553/dsh-better-UI-Motion.git
   `aria-*` 契约定位元素，不依赖哈希类名。
 - 宿主升级后如果某个结构改名，对应动效会**自动降级为无动画**，不会报错，
   也不会破坏布局。
-- **声明支持 `0.3.0-rc.1` 与 `0.3.0-rc.2`，v1.2.7 另在本机 `0.3.0-rc.4` 的隔离真实 Web 实例核验**：`package.json` 的 `engines.dsh` 是
+- **声明支持 `0.3.0-rc.1` 与 `0.3.0-rc.2`，本版另在本机 `0.3.0-rc.4` 的隔离真实 Web 实例核验**：`package.json` 的 `engines.dsh` 是
   `^0.3.0-rc.1`。按 SemVer 的预发布匹配规则，它接受 `0.3.0-rc.1`、`0.3.0-rc.2`、
   `0.3.0` 正式版以及之后的 `0.3.x` 补丁，不跨到 `0.4`。宿主按这个范围校验，
   范围外以 `incompatible-version` 拒绝加载。
@@ -624,7 +626,7 @@ DSH **0.3.0-rc.1 与 0.3.0-rc.2**，声明为 `engines.dsh: "^0.3.0-rc.1"`（同
 按顺序排查：① Windows/macOS 开了「减少动态效果」（插件会整体降级为静态外观）；
 ② 设置里「动效总开关」或某个分区开关被关；③ 宿主刚升级、锚点变了（此时界面
 正常但不动，欢迎提 issue 并附 DSH 版本）；④ 插件被别的 bundle 顶掉（控制台里应当
-能看到 `[dsh-better-ui-motion] v1.2.7 active (19 controllers)`，没有这一行就是没装上）。
+能看到 `[dsh-better-ui-motion] v1.2.8 active (19 controllers)`，没有这一行就是没装上）。
 
 **玻璃材质在 Windows 上有点糊？**
 `backdrop-filter` 依赖 GPU 合成。远程桌面、虚拟显卡或关闭硬件加速时会退化成
@@ -652,9 +654,9 @@ DSH **0.3.0-rc.1 与 0.3.0-rc.2**，声明为 `engines.dsh: "^0.3.0-rc.1"`（同
 | `scripts/session-switch.cjs` | 会话切换的入场在**提交的那次回调里**开始，且不重播 |
 | `scripts/settings-render.cjs` | 设置页没有勾选框、8 个开关、4 个滑杆、分组标题与 `0fr/1fr` 展开面板；越界 / 非步进值被夹取取整；依赖项置灰；恢复默认；卸载补写；`storage` 跨窗口同步 |
 | `scripts/row-stage.cjs` | 空行保持 0px；内容落下后逐帧 `0,1,2,4,…,38` 单调长到内容高度 |
-| `scripts/send-view.cjs` | 瞬移被拒→按 420ms 缓动落地；「保持位置」不动；发送结束一定落在底部 |
-| `scripts/motion-physics.cjs` | v1.2.7：闭式弹簧的零起点、过冲幅度、回落与时长；临界阻尼跟随器从静止起步、无过冲、事件叠加后速度连续（纯数学，不是浏览器性能测量） |
-| `scripts/motion-hygiene.cjs` | v1.2.7：默认关闭诊断时不写存储、不留定时器；源码门控/测量顺序、尾部折叠锚定只对真动画启动、捕获手势与键盘释放、反转从 live 值交接等结构断言（不替代真实浏览器） |
+| `scripts/send-view.cjs` | 瞬移被拒→按 420ms 缓动落地；「保持位置」不动；发送结束一定落在底部；合成期、旧版 229 与 `compositionend` 尾窗内的输入法 Enter 不触发发送幽灵，尾窗外真实 Enter 仍播放 |
+| `scripts/motion-physics.cjs` | 闭式弹簧的零起点、过冲幅度、回落与时长；临界阻尼跟随器从静止起步、无过冲、事件叠加后速度连续（纯数学，不是浏览器性能测量） |
+| `scripts/motion-hygiene.cjs` | 默认关闭诊断时不写存储、不留定时器；输入框玻璃抗样式注入顺序、输入法守卫、源码门控/测量顺序、尾部折叠锚定只对真动画启动、捕获手势与键盘释放、反转从 live 值交接等结构断言（不替代真实浏览器） |
 | `scripts/version-audit.cjs` | 版本号体检：所有公开文本文件里的插件版本号必须等于 `package.json`；`client.js` 两行启动日志、两版 README 的安装地址与控制台示例、CHANGELOG 顶层条目都必须是当前版本；旧版本号只允许留在 CHANGELOG 历史条目 |
 
 另外，真实应用里的关键数字是**逐帧量出来的**：录屏 60fps、每帧比对位移
@@ -693,7 +695,7 @@ node scripts/version-audit.cjs  # 版本号体检，期望 VERSION_OK <当前版
 Host 半边。样式表在 `client.js` 的 `§0`，控制器按 `§1–§9` 分节。
 
 修改后最稳妥是在真实 DSH 里**完全退出再启动**验证；以 `link:` 方式安装时，窗口
-重载也会从磁盘重新加载 `client.js`（控制台里那行 `v1.2.7 module evaluated` 会再打
+重载也会从磁盘重新加载 `client.js`（控制台里那行 `v1.2.8 module evaluated` 会再打
 一次）。从 GitHub / 市场安装的副本需要重新安装才会换版本。
 
 ---

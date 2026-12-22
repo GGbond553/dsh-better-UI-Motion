@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// v1.2.7 guard rails: disabled diagnostics stay off the send hot path, the
-// stage keeps its clamped read-first schedule, and the smoke process no longer
-// waits on a leaked 1.2s diagnostics timer. Structure + subprocess timing only;
-// real browser/render behaviour is verified outside this package.
+// Guard rails: disabled diagnostics stay off the send hot path, the stage
+// keeps its clamped read-first schedule, composer glass survives host style
+// injection order, and IME confirmation never claims the send timeline.
+// Structure + subprocess timing only; real browser/render behaviour is
+// verified outside this package.
 const assert = require('node:assert')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -38,6 +39,36 @@ assert.ok(source.includes('isReduced(reduce) || !(scale > 0) || !hasAnimate()'),
 assert.ok(source.includes("document.querySelectorAll('[data-dsm-cta]').forEach(node => { delete node.dataset.dsmCta })"), 'unmount drops CTA bookkeeping')
 assert.ok(source.includes("document.querySelectorAll('[data-dsm-draft-scrolls]').forEach(node => node.removeAttribute('data-dsm-draft-scrolls'))"), 'unmount drops draft scrollbar marker')
 assert.ok(source.includes('transform var(--dsm-t-spring-tap) var(--dsm-ease-spring-tap)'), 'chevron rotation uses the tap spring')
+
+// Composer glass must survive host stylesheet injection order. The host's card
+// class ties [data-composer-card] in specificity and its style tag is injected
+// after this immediately-loaded bundle, so every glass layer on the base rule
+// (and the fill overrides) must be immune to that later shorthand. Without it
+// the unfocused light theme silently falls back to the host's opaque card.
+const cardStart = source.indexOf('[data-composer-card] {')
+const cardEnd = source.indexOf('\n}', cardStart)
+const cardRule = source.slice(cardStart, cardEnd)
+for (const declaration of [
+  'color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) var(--dsm-glass-alpha, 40%), transparent) !important;',
+  'linear-gradient(180deg, rgba(255, 255, 255, 0.07), transparent 22%, rgba(0, 0, 0, 0.10) 100%) !important;',
+  '-webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%)) !important;',
+  'backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%)) !important;',
+  '0 30px 80px -30px rgba(0, 0, 0, 0.65) !important;',
+]) {
+  assert.ok(cardRule.includes(declaration), `composer glass declaration is pinned: ${declaration.slice(0, 48)}…`)
+}
+assert.ok(source.includes('var(--dsm-glass-alpha-dark, 32%), transparent) !important;'), 'dark composer fill is pinned')
+assert.ok(source.includes('calc(var(--dsm-glass-alpha, 40%) + 6%), transparent) !important;'), 'focused composer fill is pinned')
+
+// Keyboard-driven send controllers must not claim an IME candidate-confirming
+// Enter; the guard covers isComposing, legacy 229, and WebKit's closing keydown
+// that arrives just after compositionend.
+assert.ok(source.includes('function createImeGuard()'), 'IME guard exists')
+assert.ok(source.includes('if (ime.isIme(event)) return'), 'send controllers consult the IME guard')
+assert.ok(source.includes("doc.addEventListener('compositionstart', onStart, true)"), 'compositionstart is watched in capture')
+assert.ok(source.includes("doc.addEventListener('compositionend', onEnd, true)"), 'compositionend is watched in capture')
+assert.ok(source.includes("doc.addEventListener('focusout', onFocusOut, true)"), 'focusout releases a stale composition')
+assert.ok(source.includes('event.isComposing === true') && source.includes('event.keyCode === 229') && source.includes('performance.now() < composingUntil'), 'IME guard covers flags, legacy keyCode and the closing tail')
 
 // Disclosure at the tail: the host clamps the scroller when it hides rows in
 // the click task, then our rAF restores them for the height WAAPI. The flush

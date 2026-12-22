@@ -314,28 +314,34 @@ window.__ModuleLoader__.load({
   position: relative;
   /* Tighter seam between the draft area and the toolbar row. */
   gap: 2px;
-  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) var(--dsm-glass-alpha, 40%), transparent);
+  /* The host's card class has the same specificity and may be injected after
+     this bundle's immediately-loaded stylesheet. Without !important the host's
+     opaque 'background' / 'box-shadow' shorthand wins whenever the card is not
+     focused (the unfocused light-theme rule was the one it beat), while the
+     more specific dark and :focus-within rules survived. Pin every glass layer
+     so injection order cannot silently turn the material off. */
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) var(--dsm-glass-alpha, 40%), transparent) !important;
   background-image:
     radial-gradient(120% 90% at 50% -40%, rgba(255, 255, 255, 0.16), transparent 58%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.07), transparent 22%, rgba(0, 0, 0, 0.10) 100%);
-  -webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%));
-  backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%));
+    linear-gradient(180deg, rgba(255, 255, 255, 0.07), transparent 22%, rgba(0, 0, 0, 0.10) 100%) !important;
+  -webkit-backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%)) !important;
+  backdrop-filter: blur(var(--dsm-blur, 8px)) saturate(var(--dsm-saturate, 130%)) !important;
   box-shadow:
     var(--dsw-elevation-soft),
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
     inset 0 0 0 1px rgba(255, 255, 255, 0.05),
     inset 0 -14px 30px -22px rgba(0, 0, 0, 0.6),
-    0 30px 80px -30px rgba(0, 0, 0, 0.65);
+    0 30px 80px -30px rgba(0, 0, 0, 0.65) !important;
 }
 
 /* Host dark marker is data-ds-dark-theme (verified in the installed build);
    the former body[data-theme='dark'] selector never matched and is gone. */
 body[data-ds-dark-theme] [data-composer-card] {
-  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) var(--dsm-glass-alpha-dark, 32%), transparent);
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) var(--dsm-glass-alpha-dark, 32%), transparent) !important;
 }
 
 [data-composer-card]:focus-within {
-  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) calc(var(--dsm-glass-alpha, 40%) + 6%), transparent);
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) calc(var(--dsm-glass-alpha, 40%) + 6%), transparent) !important;
 }
 
 /* Monochrome liquid-glass rim: one directional hairline of light along the
@@ -1168,6 +1174,57 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     }
 
     /**
+     * IME guard for keyboard gestures that may look like Enter-to-send.
+     *
+     * A candidate-confirming Enter belongs to the input method, never to the
+     * send timeline. Most engines mark that keydown with `isComposing` or the
+     * legacy keyCode 229, but WebKit/Safari can deliver it just after
+     * `compositionend` with both flags cleared. Keep the composition open for
+     * the same short tail window the host keymap uses (10ms), so a native
+     * candidate pick is never mistaken for a bare send and a real Enter after
+     * that window still animates normally.
+     */
+    const IME_COMMIT_TAIL_MS = 10
+    function createImeGuard() {
+      let composing = false
+      let composingUntil = 0
+      const onStart = () => {
+        composing = true
+        composingUntil = 0
+      }
+      const onEnd = () => {
+        composing = false
+        composingUntil = performance.now() + IME_COMMIT_TAIL_MS
+      }
+      // A composer replaced or unmounted mid-composition may never deliver
+      // compositionend. Leaving `composing` latched would swallow every later
+      // send animation, so focus leaving the editable also closes the window.
+      const onFocusOut = () => {
+        if (composing) onEnd()
+      }
+      return {
+        attach(doc) {
+          doc.addEventListener('compositionstart', onStart, true)
+          doc.addEventListener('compositionend', onEnd, true)
+          doc.addEventListener('focusout', onFocusOut, true)
+        },
+        detach(doc) {
+          doc.removeEventListener('compositionstart', onStart, true)
+          doc.removeEventListener('compositionend', onEnd, true)
+          doc.removeEventListener('focusout', onFocusOut, true)
+        },
+        /** @param {KeyboardEvent} event - a keydown observed in capture. */
+        isIme(event) {
+          return event.isComposing === true
+            || event.keyCode === 229
+            || event.which === 229
+            || composing
+            || performance.now() < composingUntil
+        },
+      }
+    }
+
+    /**
      * Transcript identity, shared by every controller that observes the
      * conversation.
      *
@@ -1590,7 +1647,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.7 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.8 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -4119,6 +4176,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       }
       const reduce = reducedMotionQuery()
       const off = () => motionOff() || chatOff() || isReduced(reduce)
+      const ime = createImeGuard()
       let flowObserver = null
       let flowFrame = 0
       let flowTries = 0
@@ -5673,6 +5731,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
           syncDraftScroll()
           return
         }
+        // A candidate-confirming Enter is the IME's, not a send gesture. Do
+        // not arm the send timeline, hide the editor or play the upward ghost.
+        if (ime.isIme(event)) return
         bindCard()
         if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
         // Sampling window: the whole turn, from this gesture until the reply ends.
@@ -6814,6 +6875,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       let watch = 0
       let sessionRebind = 0
       let switchAt = 0
+      ime.attach(document)
       document.addEventListener('keydown', onInput, true)
       document.addEventListener('input', onDraftInput, true)
       document.addEventListener('click', onClick, true)
@@ -6848,6 +6910,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         if (watch !== 0) clearInterval(watch)
         if (sessionRebind !== 0) { clearTimeout(sessionRebind); sessionRebind = 0 }
         if (initialAdopt !== 0) clearTimeout(initialAdopt)
+        ime.detach(document)
         document.removeEventListener('keydown', onInput, true)
         document.removeEventListener('input', onDraftInput, true)
         document.removeEventListener('click', onClick, true)
@@ -6953,6 +7016,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
       /** Blocks that carry streamed output (a mounted row alone is not output). */
       const OUTPUT_BLOCKS = '[data-streaming] p, [data-streaming] li, [data-streaming] pre, [data-streaming] td, [data-streaming] th, [data-streaming] h1, [data-streaming] h2, [data-streaming] h3, [data-streaming] h4, [data-streaming] h5, [data-streaming] h6'
       const STOP_LABEL = /stop|停止|暂停/i
+      const ime = createImeGuard()
 
       let waiting = false
       /** The user row this claim belongs to; null until the host commits it. */
@@ -7197,8 +7261,9 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 
       function onKey(event) {
         if (event.key !== 'Enter' || event.shiftKey) return
-        // An IME confirm or a bare Enter must not claim the turn.
-        if (event.isComposing || event.keyCode === 229) return
+        // An IME candidate confirm or a bare Enter must not claim the turn;
+        // the guard also covers WebKit's post-compositionend closing keydown.
+        if (ime.isIme(event)) return
         const target = event.target
         if (!(target instanceof Element) || target.closest('[data-composer-card]') === null) return
         const editor = target.closest('[contenteditable="true"]')
@@ -7206,9 +7271,11 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         begin()
       }
 
+      ime.attach(document)
       document.addEventListener('click', onClick, true)
       document.addEventListener('keydown', onKey, true)
       return () => {
+        ime.detach(document)
         document.removeEventListener('click', onClick, true)
         document.removeEventListener('keydown', onKey, true)
         finish()
@@ -7765,7 +7832,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.7 active (19 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.2.8 active (19 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only

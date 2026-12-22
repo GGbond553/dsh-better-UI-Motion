@@ -104,8 +104,8 @@ In one line: **new content grows in; old content folds back.**
 | Returning to a running conversation | Detects the live turn, adopts its tail row and keeps following and growing it; history is not replayed |
 
 CSS / WAAPI token durations follow the single motion-intensity setting. The main layout-clock
-timelines (row growth, the send bridge and live follow) stay calibrated, a boundary made explicit
-in v1.2.7. Reducing system motion keeps the static appearance and drops decorative motion and
+timelines (row growth, the send bridge and live follow) stay calibrated, a boundary the current
+build makes explicit. Reducing system motion keeps the static appearance and drops decorative motion and
 height-opening animations.
 
 ---
@@ -304,13 +304,21 @@ placed under the previous message and then moved.
 | Todo / dock panel | 330ms | `ease-out` |
 | First-token pulse | 1400ms loop | `ease-in-out` |
 
-### 12. v1.2.7 · Real damped motion, a calmer follower and a quieter hot path
+### 12. Feel, compatibility and input boundaries: real damped motion, a calmer follower and a quieter hot path
 
 This release brings a motion-as-material philosophy — real physics instead of ornamental bounce,
 and a strict frame budget — into the plugin's own single-file engine. It keeps only what suits a
 quiet chat client: no WebGL / Canvas showpieces, no theatrical bounce. Every behaviour below is a
 real part of this plugin and can be checked numerically or against recorded frames.
 
+- **Composer glass stays when focus leaves.** In the light theme the host's later-injected card rule
+  tied the plugin's selector and replaced the translucent fill with an opaque surface. The glass fill,
+  gradients, blur and shadows are now independent of stylesheet injection order. Dark theme, the focus
+  lift and turning glass off keep their previous behaviour.
+- **IME confirmation no longer plays the send animation.** A shared `createImeGuard()` covers active
+  composition, legacy `keyCode 229`, and the 10ms tail after `compositionend` that WebKit/Safari uses
+  to deliver the closing Enter. Confirming a candidate keeps the real editor visible and appends no
+  upward ghost; a real Enter-to-send still plays normally.
 - **Real damped spring tokens.** At module evaluation a closed-form damped harmonic oscillator
   (`m·x″ + c·x′ + k·x = 0`) is sampled into CSS `linear()`, so CSS transitions and WAAPI play it
   without any new per-frame JavaScript. Both presets share stiffness 420. `tap` (damping 32,
@@ -362,7 +370,7 @@ Animation is easy; not jittering, not stuttering and not fighting the user is th
 
 1. **Layout reads and writes are separated.** One batch reads every measurement, then writes; the
    growth phase advances every frame, writes only changed whole pixels, and re-measures on an 80ms
-   throttle. Since v1.2.7 all due measurements are taken before the write loop. A send that used to
+   throttle. All due measurements are taken before the write loop. A send that used to
    queue 160 candidates at 40ms per frame now forces at most one layout per admission batch.
 2. **No new layout is created.** The row stage animates `max-height` and crops with a mask; margins,
    sticky positioning and the host's layout stay identical. The send timeline no longer contains a
@@ -393,18 +401,18 @@ Animation is easy; not jittering, not stuttering and not fighting the user is th
 Open **Plugins → Add plugin** and paste this line into "Package name or address":
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.7/dsh-better-ui-motion-1.2.7.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.8/dsh-better-ui-motion-1.2.8.tgz
 ```
 
-That downloads the 140 KB prebuilt package instead of cloning the repository. Pasting the repository
+That downloads the roughly 1.2 MB prebuilt package instead of cloning the repository. Pasting the repository
 address `https://github.com/GGbond553/dsh-better-UI-Motion` works too, but it pulls the whole
 repository, icons and docs included, and is noticeably slower.
 
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.2.7 module evaluated
-[dsh-better-ui-motion] v1.2.7 active (19 controllers)
+[dsh-better-ui-motion] v1.2.8 module evaluated
+[dsh-better-ui-motion] v1.2.8 active (19 controllers)
 ```
 
 ### 2. Plugin market
@@ -413,20 +421,20 @@ Search for `dsh-better-UI&Motion` or `dsh-better-ui-motion` in the DeepSeek Harn
 (dshmarket), install, then fully quit DSH and start it again.
 
 > The market catalog is driven by
-> [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) and the listing is
-> still in its review queue. Not finding it there is expected for now; use option 1.
+> [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin). If it does not appear
+> in the market yet, use option 1 to install the prebuilt package.
 
 ### 3. Command line (cmd / PowerShell only)
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.7/dsh-better-ui-motion-1.2.7.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.8/dsh-better-ui-motion-1.2.8.tgz
 ```
 
 Git Bash and other MSYS shells do not resolve an extensionless `dsh` through `PATHEXT`, so they need
 the extension:
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.7/dsh-better-ui-motion-1.2.7.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.2.8/dsh-better-ui-motion-1.2.8.tgz
 ```
 
 The four ways this looks broken when it is not:
@@ -436,7 +444,7 @@ The four ways this looks broken when it is not:
 - `--profile desktop` is accepted only by the CLI that ships with the desktop app. If a standalone
   npm `@deepseek-ai/dsh` comes first on your PATH you get `error: profile "desktop" is managed
   exclusively by the Electron application`; that is by design, so use option 1 instead.
-- On an unstable GitHub connection pnpm retries after `ECONNRESET`, and even 140 KB can take minutes
+- On an unstable GitHub connection pnpm retries after `ECONNRESET`, and even the roughly 1.2 MB package can take minutes
   (2m05s measured here). Do not Ctrl+C; if it does fail, re-run the same command.
 - A checkout installed with `link:` (local development) is replaced by the released package.
 
@@ -540,8 +548,8 @@ Every question you send — the bubble the host tags with `data-message-bubble` 
 ## Performance
 
 - Earlier developer measurements put the plugin's own callbacks at **≤0.3ms** and a full turn of
-  row-stage batches at 2.6–6.8ms. Those pre-v1.2.7 baselines are not presented as new phone-FPS
-  numbers; v1.2.7 adds structural regressions and real-Web capture evidence.
+  row-stage batches at 2.6–6.8ms. Those earlier baselines are not presented as new phone-FPS
+  numbers; this release relies on structural regressions and real-Web checks.
 - The smooth follow runs only inside a live turn: one rAF, an analytic critically damped follower
   (ω=22.22 rad/s, same mean lag as τ=90ms), no layout reads. Displacement and velocity stay
   continuous, duplicate whole-pixel writes are skipped, and turn end clears both states before
@@ -576,7 +584,7 @@ Every question you send — the bubble the host tags with `data-message-bubble` 
   (`data-*`, `role`, `aria-*`), never hashed class names.
 - If a future host renames a structure, that surface degrades to "no animation" without errors or
   layout damage.
-- **Declared support: `0.3.0-rc.1` and `0.3.0-rc.2`; v1.2.7 was additionally checked in an isolated real Web instance of this machine's `0.3.0-rc.4`.** `package.json` sets `engines.dsh` to
+- **Declared support: `0.3.0-rc.1` and `0.3.0-rc.2`; this release was additionally checked in an isolated real Web instance of this machine's `0.3.0-rc.4`.** `package.json` sets `engines.dsh` to
   `^0.3.0-rc.1`. Under SemVer prerelease matching that accepts `0.3.0-rc.1`, `0.3.0-rc.2`, the
   `0.3.0` release and later `0.3.x` patches, and never `0.4`. The host validates against this range
   and refuses anything outside it with `incompatible-version`.
@@ -668,7 +676,7 @@ mid-animation clears the inline heights, masks and rims it owned, and the app re
 Check in order: ① the OS "reduce motion" setting (the plugin degrades to the static look);
 ② the master or per-surface switch; ③ a host upgrade that moved an anchor (the UI works, nothing
 moves — please open an issue with your DSH version); ④ another bundle replaced the plugin
-(the console should say `[dsh-better-ui-motion] v1.2.7 active (19 controllers)`; no line means it
+(the console should say `[dsh-better-ui-motion] v1.2.8 active (19 controllers)`; no line means it
 is not loaded).
 
 **The glass looks blurry on Windows?**
@@ -703,9 +711,9 @@ sits alongside them:
 | `scripts/session-switch.cjs` | A session switch starts its entrance **inside the committing callback**, and never replays |
 | `scripts/settings-render.cjs` | No checkboxes; 8 switches and 4 sliders, group headings and a `0fr/1fr` panel; out-of-range / off-step values clamped and snapped; dependent controls disabled; restore defaults; unmount flush; cross-window `storage` sync |
 | `scripts/row-stage.cjs` | An empty row stays at 0px; once filled it grows `0,1,2,4,…,38` monotonically to its content height |
-| `scripts/send-view.cjs` | The instant jump is refused and eased instead; `keep` does not move; a send always ends on the floor |
-| `scripts/motion-physics.cjs` | v1.2.7: closed-form spring rest/overshoot/undershoot/timing, and the critically damped follower's zero initial velocity, no overshoot and velocity continuity across stacked steps (pure math, not a browser performance measurement) |
-| `scripts/motion-hygiene.cjs` | v1.2.7: diagnostics disabled by default leave no storage writes or timers; source-level gating and measurement-order invariants, tail-only disclosure pin lifetime/capture gesture/keyboard release, and live-state reversal handoff (not a browser substitute) |
+| `scripts/send-view.cjs` | The instant jump is refused and eased instead; `keep` does not move; a send always ends on the floor; an IME Enter during composition, legacy 229 or the `compositionend` tail never plays the send ghost, while a real Enter after the tail still does |
+| `scripts/motion-physics.cjs` | Closed-form spring rest/overshoot/undershoot/timing, and the critically damped follower's zero initial velocity, no overshoot and velocity continuity across stacked steps (pure math, not a browser performance measurement) |
+| `scripts/motion-hygiene.cjs` | Diagnostics disabled by default leave no storage writes or timers; composer glass pins its layers against stylesheet injection order, the IME guard covers flags, legacy keyCode, the closing tail and stale focusout; source-level gating and measurement-order invariants, tail-only disclosure pin lifetime/capture gesture/keyboard release, and live-state reversal handoff (not a browser substitute) |
 | `scripts/version-audit.cjs` | Version audit: every plugin version token in public text files must equal `package.json`; the two `client.js` boot lines, both README install URLs and console samples, and the newest CHANGELOG entry must all name the current version; old numbers are allowed only in CHANGELOG history |
 
 The numbers in this document came from measuring the real app frame by frame (a 60fps screen
@@ -747,7 +755,7 @@ files); `index.js` is an empty Host half. The stylesheet lives in `§0`; control
 
 After a change, the safest check is a real DSH with a **full quit and restart**. When the plugin is
 installed with `link:` a window reload also re-reads `client.js` from disk (the
-`v1.2.7 module evaluated` line appears again in the console); a copy installed from GitHub or the
+`v1.2.8 module evaluated` line appears again in the console); a copy installed from GitHub or the
 market has to be reinstalled to change version.
 
 ---
