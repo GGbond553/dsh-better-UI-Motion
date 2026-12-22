@@ -164,6 +164,10 @@ Process groups, tool cards, reasoning cards, context-injection rows and the whol
 - Height differences below 1.5px are applied instantly, so no invisible animation runs.
 - Disclosure targets are the real laid-out roots (the context-row slot wrapper is
   `display:contents`), and keyboard Enter/Space drives the same timeline as the mouse.
+- **Turning/waking trigger rows** (`[data-turn-trigger]`, such as “继续执行目标” /
+  “Continuing goal” from goals, schedules or external events) expand over 340ms and
+  collapse over 260ms from the header button or Enter/Space; closing keeps the body
+  in a same-curve clipped overlay fading to 0.3 instead of vanishing in one frame.
 - Tool/reasoning cards also close in **260ms**. When the host unmounts the body in the click
   commit, a clone of the open body becomes a clipped, fading overlay (to 0.3) on the same curve, so
   no empty box shrinks after the content has already vanished.

@@ -2805,8 +2805,26 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           if (rect.width < 8 || rect.height < 8) return
           const clone = root.cloneNode(true)
           clone.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'))
-          const clonedHeader = clone.querySelector('[data-disclosure-header]')
+          let clonedHeader = clone.querySelector('[data-disclosure-header]')
             ?? clone.querySelector('[data-disclosure-row]')
+          if (clonedHeader === null && toggle !== root) {
+            // TurnTrigger uses a plain header button (no DisclosureRow marker):
+            // follow the toggle's child-index path so the cloned header stays
+            // in flow but hidden, and only the cloned body is visible.
+            const path = []
+            let node = toggle
+            while (node !== null && node !== root && node.parentElement !== null) {
+              path.push(Array.prototype.indexOf.call(node.parentElement.children, node))
+              node = node.parentElement
+            }
+            if (node === root) {
+              let cloned = clone
+              for (let index = path.length - 1; index >= 0 && cloned !== null; index -= 1) {
+                cloned = cloned.children[path[index]] ?? null
+              }
+              clonedHeader = cloned
+            }
+          }
           if (clonedHeader !== null) clonedHeader.style.visibility = 'hidden'
           clone.setAttribute('aria-hidden', 'true')
           clone.setAttribute('inert', '')
@@ -3177,6 +3195,24 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
             })
           }
           queue(flow, { kind: 'turn', flow, rows, viewport: bottomViewport(target) })
+          return
+        }
+
+        // Turn trigger rows ("继续执行目标" / other wake-up receipts): the
+        // host renders section[data-turn-trigger] > button[aria-expanded] +
+        // conditionally mounted body. It is a flow row of kind "turn-trigger",
+        // not one of the DisclosureRow kinds above. Animate the section on the
+        // same 340/260ms curve and clone the open trigger before React removes
+        // the body so closing keeps its content through the collapse.
+        const turnTrigger = target.closest('[data-turn-trigger]')
+        if (turnTrigger !== null) {
+          const toggle = target.closest('button[aria-expanded]')
+          if (toggle === null || toggle.parentElement !== turnTrigger) return
+          prepareCardOverlay(turnTrigger, toggle)
+          queue(turnTrigger, {
+            kind: 'card', element: turnTrigger, before: turnTrigger.getBoundingClientRect().height,
+            viewport: bottomViewport(target),
+          })
           return
         }
 
