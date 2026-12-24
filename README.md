@@ -172,7 +172,7 @@
 
 ### 3. 发送是一条完整的时间线，不是三个独立动画
 
-一次发送实际包含以下几段动作，按顺序咬合（1.3.1 把文字幽灵拆成独立的
+一次发送实际包含以下几段动作，按顺序咬合（1.3.2 把文字幽灵拆成独立的
 `createSendGhost`，并让真实编辑器始终留在焦点路径上）：
 
 1. **文字上移（380ms）**：克隆一份草稿，从原位置沿 `cubic-bezier(0.42,0,1,1)`
@@ -221,7 +221,7 @@
    排队/插话消息不启动发送桥接。只有宿主接受的手势才打开发送活跃窗；切换会话
    会立即收掉上一个会话的幽灵；同一时刻只允许一条发送时间线占用幽灵清理槽。
 
-**长上下文发送专项（1.3.1）**：
+**长上下文发送专项（1.3.2）**：
 
 - **自动懒渲染先量后开**：长会话（direct flow 子节点 ≥48）只在发送/回合活跃时开
   `data-dsm-lazy-live`。旧规则在属性打开的瞬间让 400+ 行都落回 140px 占位，
@@ -470,7 +470,7 @@
 打开 **插件 → 添加插件**，把这一行粘进「包名或地址」：
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.1/dsh-better-ui-motion-1.3.1.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.2/dsh-better-ui-motion-1.3.2.tgz
 ```
 
 它只下载约 1.2 MB 的预编译包，不克隆仓库。粘仓库地址
@@ -480,8 +480,8 @@ https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.1/dsh-b
 安装后**完全退出 DSH 再启动**（不是刷新页面）。首次启动会在控制台看到：
 
 ```
-[dsh-better-ui-motion] v1.3.1 module evaluated
-[dsh-better-ui-motion] v1.3.1 active (19 controllers)
+[dsh-better-ui-motion] v1.3.2 module evaluated
+[dsh-better-ui-motion] v1.3.2 active (19 controllers)
 ```
 
 ### 方式二：插件市场
@@ -496,13 +496,13 @@ https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.1/dsh-b
 ### 方式三：命令行（仅 cmd / PowerShell）
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.1/dsh-better-ui-motion-1.3.1.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.2/dsh-better-ui-motion-1.3.2.tgz
 ```
 
 Git Bash、MSYS 这类终端不按 `PATHEXT` 找无扩展名的 `dsh`，命令名要带扩展名：
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.1/dsh-better-ui-motion-1.3.1.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.2/dsh-better-ui-motion-1.3.2.tgz
 ```
 
 四个会让它「看起来是坏的」的地方：
@@ -744,7 +744,7 @@ DSH **0.3.x 与 0.4.x**，声明为 `engines.dsh: "^0.3.0-rc.1 || ^0.4.0-alpha.1
 按顺序排查：① Windows/macOS 开了「减少动态效果」（插件会整体降级为静态外观）；
 ② 设置里「动效总开关」或某个分区开关被关；③ 宿主刚升级、锚点变了（此时界面
 正常但不动，欢迎提 issue 并附 DSH 版本）；④ 插件被别的 bundle 顶掉（控制台里应当
-能看到 `[dsh-better-ui-motion] v1.3.1 active (19 controllers)`，没有这一行就是没装上）。
+能看到 `[dsh-better-ui-motion] v1.3.2 active (19 controllers)`，没有这一行就是没装上）。
 
 **玻璃材质在 Windows 上有点糊？**
 `backdrop-filter` 依赖 GPU 合成。远程桌面、虚拟显卡或关闭硬件加速时会退化成
@@ -813,7 +813,7 @@ node scripts/version-audit.cjs  # 版本号体检，期望 VERSION_OK <当前版
 Host 半边。样式表在 `client.js` 的 `§0`，控制器按 `§1–§9` 分节。
 
 修改后最稳妥是在真实 DSH 里**完全退出再启动**验证；以 `link:` 方式安装时，窗口
-重载也会从磁盘重新加载 `client.js`（控制台里那行 `v1.3.1 module evaluated` 会再打
+重载也会从磁盘重新加载 `client.js`（控制台里那行 `v1.3.2 module evaluated` 会再打
 一次）。从 GitHub / 市场安装的副本需要重新安装才会换版本。
 
 ---

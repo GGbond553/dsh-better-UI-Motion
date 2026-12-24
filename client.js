@@ -1735,7 +1735,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.1 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.2 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -4952,6 +4952,8 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
        * that as a jump to mask — see `onGlideScroll`.
        */
       let stageWroteAt = 0
+      /** Scroll height captured at a long-live multi-line send, before the host commit. */
+      let sendLazyBaseline = 0
 
       function stageFade(element, px) {
         // The band saturates after ~150ms and is pinned at 0 through the hold
@@ -5776,13 +5778,46 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           // real scroll while the column holds still, and the track eases the
           // two apart. Waiting for the scroll event is one painted frame too
           // late — the top of the bubble was already cut by then.
+          const quickSend = document.documentElement.dataset.dsmSendQuick === 'on'
+          if (longLive && quickSend && row) {
+            const kind = element.getAttribute('data-chat-flow-kind')
+            if (kind === 'assistant-step') {
+              // The answer takes over through Reserve & Lag; stop folding
+              // generic row deltas or both would move the column.
+              delete document.documentElement.dataset.dsmSendQuick
+              sendLazyBaseline = 0
+            } else if (sendLazyBaseline > 0 && scrollEl !== null) {
+              const extra = scrollEl.scrollHeight - sendLazyBaseline
+              if (extra > 0.5 && extra < 400) {
+                sendLazyBaseline = scrollEl.scrollHeight
+                if (glideBox === null || !glideBox.isConnected) { bindFlow(); attachGlide() }
+                const carried = reserveTrack !== null
+                  ? reserveTrackLag(performance.now() - reserveTrack.startedAt) : 0
+                cancelReserveAnimations()
+                reserveTarget = null
+                reserveWroteAt = performance.now()
+                startRevealTrack(carried + extra)
+              }
+            }
+          }
           if (longLive && element.hasAttribute('data-submission-echo')) {
-            const lag = Math.max(0, heights[index]) + Math.max(0, gaps[index])
-            if (lag > 0.5 && canAnimateReveal()) {
+            let lag = Math.max(0, heights[index]) + Math.max(0, gaps[index])
+            // Quick-collapse sends let the host shrink the composer in the same
+            // commit. The net scrollHeight jump is then smaller than the row
+            // alone (120px row − 40px composer = +80px); using row+gap here
+            // would over-compensate by exactly the composer drop.
+            if (sendLazyBaseline > 0 && scrollEl !== null) {
+              const measured = scrollEl.scrollHeight - sendLazyBaseline
+              sendLazyBaseline = 0
+              if (measured > 0.5 && measured < 400) lag = measured
+            }
+            if (glideBox === null || !glideBox.isConnected) { bindFlow(); attachGlide() }
+            if (lag > 0.5) {
               cancelReserveAnimations()
               reserveTarget = null
               reserveWroteAt = performance.now()
               startEntranceReveal(lag)
+              sendLazyBaseline = scrollEl !== null ? scrollEl.scrollHeight : 0
             }
             continue
           }
@@ -6611,6 +6646,14 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         const text = PERF.time('enter:text', () => (editor.textContent ?? '').trim())
         const hasText = text !== ''
         if (!hasText && !hasComposerAttachment(panel)) return
+        // A long transcript + a multi-line draft is the one case where
+        // animating the composer's own height fights the transcript: the
+        // composer gives back 40–80px while the new user row adds its height.
+        // Let the host collapse it in the same commit and pre-compensate the
+        // net scrollHeight change once; one-line sends keep the existing path.
+        const quickCollapse = hasText && (editor.innerText || '').includes('\n')
+          && (document.documentElement.dataset.dsmLazyLive === 'on'
+            || (boundFlowEl !== null && boundFlowEl.childElementCount >= 48))
         // A message sent while a turn is already live is queued/steered by the
         // host, not echoed into the transcript. Running the send bridge there
         // pinned the composer against the host's own collapse and left the
@@ -6636,7 +6679,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // Stop any in-flight growth/collapse first so prepareBridge records the
         // real current pre-send height, not a stale animation target.
         PERF.time('enter:cancel-height', () => cancelCardHeight())
-        PERF.time('enter:prepare-bridge', () => prepareBridge())
+        if (!quickCollapse) PERF.time('enter:prepare-bridge', () => prepareBridge())
         if (off()) {
           // Keep is a position policy, not motion: install its scrollTop claim
           // even while every animation is disabled. beginSendView reduces
@@ -6701,6 +6744,13 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // layout with the new fixed clone and cost ~19ms on a 500-row page.
         // `markLive()` sees the attribute already on, so it never re-seeds.
         syncLiveLazy(true)
+        if (quickCollapse) {
+          sendLazyBaseline = scrollEl !== null ? scrollEl.scrollHeight : 0
+          document.documentElement.dataset.dsmSendQuick = 'on'
+          window.setTimeout(() => {
+            if (document.documentElement.dataset.dsmSendQuick === 'on') delete document.documentElement.dataset.dsmSendQuick
+          }, 1800)
+        }
         PERF.read('enter:rect')
         const cardRect = PERF.time('enter:card-rect', () => panel.getBoundingClientRect())
         // Measure the draft box in the same clean layout as the card. Reading
@@ -6710,7 +6760,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         const editorStyleAtSend = getComputedStyle(editor)
         // Hold the pre-send height across the host commit, so the collapse has
         // something real to animate from instead of popping back up.
-        PERF.time('enter:pin-composer', () => pinComposerForSend(panel))
+        if (!quickCollapse) PERF.time('enter:pin-composer', () => pinComposerForSend(panel))
         if (cardRect.width < 4 || cardRect.height < 4) {
           finishBridge(false)
           return
@@ -6720,6 +6770,8 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         const abort = () => {
           ghost.dispose()
           syncLiveLazy(false)
+          sendLazyBaseline = 0
+          delete document.documentElement.dataset.dsmSendQuick
           pendingBridge = null
           finishBridge(false)
           releaseComposerPin()
@@ -6741,12 +6793,12 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           // microtask checkpoint as this one.
           if (DIAG.enabled) diagStartSend()
           beginSendView()
-          beginBridge()
+          if (!quickCollapse) beginBridge()
           // The composer now eases from its pinned pre-send height down to the
           // natural one — one animation, one owner, no re-expand — but only
           // once the commit that produced it has been laid out.
           collapseDropSetter = ghost.play()
-          scheduleCollapse(panel)
+          if (!quickCollapse) scheduleCollapse(panel)
         }
         if (event === undefined) {
           confirm()
@@ -10051,7 +10103,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.1 active (19 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.2 active (19 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only

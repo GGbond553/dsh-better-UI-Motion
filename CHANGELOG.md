@@ -3,6 +3,41 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.2] — 2026-12-24
+
+本版继续打磨**多行草稿发送**的衔接：单行发送已经稳定，本轮集中处理草稿区收高
+（composer collapse）时与 transcript 之间的位移接续、bridge spacer 和 Reserve
+轨道的释放顺序。版本号升到 **1.3.2**，仍未 commit、未 push、未 tag、未 Release、
+未上传 npm/市场；等实机试用后再决定发布。
+
+### 多行输入发送专项
+
+- **单行已经稳定后，多行剩下的抖动来自 composer 自己的 200ms 收高**。2/3 行草稿发送时，
+  旧路径仍会 pin 住草稿区、动画 200ms 把它从 76px 收到 36px，并通过 bridge spacer 维持
+  scrollHeight；随后再拆 spacer、折叠期间又产生 `−20/−15px` 的 scrollTop 回缩。这几段
+  写入和 Reserve 列轨道并不同步时，气泡会在同一位置被向上/向下顶动。
+- **长会话多行改走 quick-collapse**：检测到编辑器 `innerText` 含换行且对话已足够长时，
+  不再 `pinComposerForSend` / `beginBridge` / `scheduleCollapse`，让宿主在同一个 commit 里
+  把卡片收成自然高度；幽灵仍按 380ms 上移，但不给 composer 再写高度动画，因此没有
+  spacer 拆除、没有收缩过程的负 scroll 增量，也没有 bridge/Reserve 的竞争。单行发送完全
+  保留原有路径（它已经过用户实机确认为“特别完美”）。
+- **净高度补偿**：quick-collapse 的发送在 keydown 时记录 `sendLazyBaseline = scrollHeight`；
+  回声行插入时，用 `scrollHeight − baseline` 作为列预补偿量（3 行实测 **84px**，即
+  120px 气泡 − 40px composer；2 行 **86px**），而不是只看行高的 124px。预补偿仍在
+  `[data-submission-echo]` 的同一个 MutationObserver 回调中、宿主滚动之前完成。
+- **迟到的规范行/上下文行增量**：回声之后的 `turn-process`、`context` 或 canonical
+  `user` 行也可能让宿主再补一次 scrollTop。quick-send 窗口内的每个新增行都会重新读
+  `scrollHeight − sendLazyBaseline`，把增量加在**当前 carried 偏移**上
+  （`startRevealTrack(carried + extra)`），而不是取消现有轨道另起一段。答案
+  `assistant-step` 到达时移除 quick 标记，后续交给 Reserve & Lag。
+- **补上 stale glideBox 的安全回退**：quick 模式不再调用 `prepareBridge` 后，`glideBox`
+  可能仍指向旧列（高亮信息：`target=false`）。在回声预补偿前若 `glideBox` 不 connected，
+  调用 `bindFlow(); attachGlide()`，确保 `startEntranceReveal` 能作用在当前列上。
+- **验证**：3 行轨迹从 423→394→389→358→…→300 单调上行；2 行从 447→412→407→368→…→361
+  单调上行，没有旧版那种 +35/−82 或 +40 回弹。只留下宿主提交造成的帧空洞，插件不再制造
+  二次运动。新增 `motion-hygiene` 断言锁定 quick-collapse 检测、跳过 pin/bridge/collapse
+  与按 `scrollHeight` 净增量补偿；静态全集通过。
+
 ## [1.3.1] — 2026-12-24
 
 本版聚焦**输入完内容按 Enter 发送后的那一小段时间**：把发送时的文字幽灵拆成独立的

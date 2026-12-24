@@ -234,7 +234,7 @@ Process groups, tool cards, reasoning cards, context-injection rows and the whol
    the live window; switching sessions ends the old ghost immediately, and a second gesture can
    never replace the active ghost's cleanup slot.
 
-**Long-context send hardening (1.3.1):**
+**Long-context send hardening (1.3.2):**
 
 - **Size first, then go lazy.** Long transcripts (48+ direct flow children) enable
   `data-dsm-lazy-live` only while a send/turn is live. The old rule switched every row to the
@@ -504,7 +504,7 @@ Animation is easy; not jittering, not stuttering and not fighting the user is th
 Open **Plugins → Add plugin** and paste this line into "Package name or address":
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.1/dsh-better-ui-motion-1.3.1.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.2/dsh-better-ui-motion-1.3.2.tgz
 ```
 
 That downloads the roughly 1.2 MB prebuilt package instead of cloning the repository. Pasting the repository
@@ -514,8 +514,8 @@ repository, icons and docs included, and is noticeably slower.
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.3.1 module evaluated
-[dsh-better-ui-motion] v1.3.1 active (19 controllers)
+[dsh-better-ui-motion] v1.3.2 module evaluated
+[dsh-better-ui-motion] v1.3.2 active (19 controllers)
 ```
 
 ### 2. Plugin market
@@ -530,14 +530,14 @@ Search for `dsh-better-UI&Motion` or `dsh-better-ui-motion` in the DeepSeek Harn
 ### 3. Command line (cmd / PowerShell only)
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.1/dsh-better-ui-motion-1.3.1.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.2/dsh-better-ui-motion-1.3.2.tgz
 ```
 
 Git Bash and other MSYS shells do not resolve an extensionless `dsh` through `PATHEXT`, so they need
 the extension:
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.1/dsh-better-ui-motion-1.3.1.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.2/dsh-better-ui-motion-1.3.2.tgz
 ```
 
 The four ways this looks broken when it is not:
@@ -813,7 +813,7 @@ mid-animation clears the inline heights, masks and rims it owned, and the app re
 Check in order: ① the OS "reduce motion" setting (the plugin degrades to the static look);
 ② the master or per-surface switch; ③ a host upgrade that moved an anchor (the UI works, nothing
 moves — please open an issue with your DSH version); ④ another bundle replaced the plugin
-(the console should say `[dsh-better-ui-motion] v1.3.1 active (19 controllers)`; no line means it
+(the console should say `[dsh-better-ui-motion] v1.3.2 active (19 controllers)`; no line means it
 is not loaded).
 
 **The glass looks blurry on Windows?**
@@ -892,7 +892,7 @@ files); `index.js` is an empty Host half. The stylesheet lives in `§0`; control
 
 After a change, the safest check is a real DSH with a **full quit and restart**. When the plugin is
 installed with `link:` a window reload also re-reads `client.js` from disk (the
-`v1.3.1 module evaluated` line appears again in the console); a copy installed from GitHub or the
+`v1.3.2 module evaluated` line appears again in the console); a copy installed from GitHub or the
 market has to be reinstalled to change version.
 
 ---

@@ -137,6 +137,10 @@ assert.ok(source.includes('function switchRevealToRow(element)') && source.inclu
 assert.ok(source.includes("const GLIDE_EASE = 'cubic-bezier(0.22, 0.61, 0.36, 1)'") && source.includes('function cubicBezierEase(') && source.includes("easing: GLIDE_EASE, fill: 'forwards'"), 'reserve/glide reveal is one composited cubic-bezier transform track')
 assert.ok(source.includes('function dropJsGlideForReserve()') && source.includes('if (target === glideBox) dropJsGlideForReserve()'), 'a reserve track drops the JS follower before taking the same distance on transform')
 assert.ok(source.includes('if (reserveAnims.size > 0) {') && source.includes("if (longLive && element.hasAttribute('data-submission-echo'))"), 'reserve owns positive scroll steps; the host echo bubble is pre-compensated before its scroll write')
+assert.ok(source.includes('const quickCollapse = hasText && (editor.innerText || ') && source.includes('.includes('), 'multi-line drafts on long transcripts take the quick-collapse path')
+assert.ok(source.includes('if (!quickCollapse) beginBridge()') && source.includes('if (!quickCollapse) scheduleCollapse(panel)'), 'quick collapse leaves the composer height to the host instead of pinning/animating it')
+assert.ok(source.includes('sendLazyBaseline = scrollEl !== null ? scrollEl.scrollHeight : 0') && source.includes('const measured = scrollEl.scrollHeight - sendLazyBaseline'), 'the echo pre-compensation measures the net scrollHeight change after the host collapse')
+assert.ok(source.includes("const quickSend = document.documentElement.dataset.dsmSendQuick === 'on'") && source.includes('startRevealTrack(carried + extra)'), 'quick collapse folds late canonical/context row scroll deltas into the carried reveal')
 assert.ok(source.includes("if (reserveTail !== null || revealLag > 0.5 || reserveAnims.size > 0) resetGlide()"), 'motion gates cancel active reserve animations')
 {
   const resetBody = source.slice(source.indexOf('function resetGlide()'), source.indexOf('function glideStep('))
