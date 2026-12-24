@@ -1735,7 +1735,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.2 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.3 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -1834,6 +1834,16 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
     const viewportHold = { until: 0 }
     const holdViewport = ms => { viewportHold.until = Math.max(viewportHold.until, performance.now() + ms) }
     const viewportHeld = () => performance.now() < viewportHold.until
+    /**
+     * The first-token placeholder animates its own height/margins while it
+     * collapses under a newly arrived reasoning row. Its host scroll follow is
+     * already cancelled by the shrink itself; feeding that same delta into the
+     * live follower/reserve folds would move the reasoning row down by the
+     * hint's height before easing it back — the visible "thinking row jumps
+     * once" when a reasoning block starts. The hint controller stamps this
+     * window so the follower leaves those own layout frames alone.
+     */
+    const hintLayoutMotion = { until: 0 }
 
     const reducedMotionQuery = () => (typeof matchMedia === 'function'
       ? matchMedia('(prefers-reduced-motion: reduce)')
@@ -7570,32 +7580,6 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         return true
       }
 
-      /** Start one compositor translate from `offset` to rest. */
-      function startGlideTrack(offset) {
-        if (glideBox === null || !glideBox.isConnected) return false
-        const start = Math.round(offset)
-        if (Math.abs(start) < 1) return false
-        const { easing, duration } = glideEasing(start)
-        let animation = null
-        try {
-          animation = glideBox.animate(
-            [{ transform: `translateY(${start}px)` }, { transform: 'translateY(0px)' }],
-            { duration, easing, fill: 'forwards' },
-          )
-        } catch { return false }
-        glideTrack = { animation, startedAt: performance.now(), duration, start, target: glideBox }
-        syncLayerHint()
-        const done = () => {
-          if (glideTrack === null || glideTrack.animation !== animation) return
-          glideTrack = null
-          syncLayerHint()
-          try { animation.cancel() } catch { /* settled */ }
-        }
-        animation.onfinish = done
-        animation.oncancel = done
-        return true
-      }
-
       /** Keep the flow box on one compositor layer while any transform is moving. */
       function syncLayerHint() {
         if (glideBox === null || glideMode !== 'style') return
@@ -7867,6 +7851,12 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // worth gliding.
         const now = performance.now()
         const delta = top - previous
+        // Our own first-token placeholder is collapsing its height/margins
+        // right now. Let the host follow that shrink unobstructed; folding it
+        // into the live reserve track would move the reasoning row down by the
+        // hint's height and pull it back. Scroll events never outlive this
+        // short window.
+        if (now < hintLayoutMotion.until) return
         // While a reserve track is moving the column, positive host-follow
         // steps are that same growth arriving as a scroll write. They must not
         // also enter the follower below: one distance, one compensation.
@@ -9246,11 +9236,21 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         if (opening !== null) { try { opening.cancel() } catch { /* settled */ } }
         element.style.overflow = 'hidden'
         element.setAttribute('aria-hidden', 'true')
+        // Ease in and out over a little longer than the opening pulse. A
+        // front-loaded 180ms curve dropped several pixels of hint height in
+        // its first frame; the host's tail follow then moved the bubble with
+        // it in one step. The gentle midpoint keeps that host follow below a
+        // pixel per frame at the start while still clearing the slot promptly.
+        const duration = 260 * scale
         const animation = safeAnimate(element, [
           { height: `${live.toFixed(2)}px`, marginTop: `${mt}px`, marginBottom: `${mb}px` },
           { height: '0px', marginTop: '0px', marginBottom: '0px' },
-        ], { duration: 180 * scale, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' })
+        ], { duration, easing: 'cubic-bezier(0.37, 0, 0.63, 1)', fill: 'forwards' })
         if (animation === null) { clearRowNow(); return }
+        // Own the viewport for the frames this collapse writes layout in.
+        // The scroll-top decrease it causes is the host following the shrink,
+        // not a new distance to compensate on top of the shrink itself.
+        hintLayoutMotion.until = Math.max(hintLayoutMotion.until, performance.now() + duration + 120)
         closeAnim = animation
         let done = false
         const settle = () => {
@@ -10103,7 +10103,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.2 active (19 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.3 active (19 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only
