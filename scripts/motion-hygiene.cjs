@@ -74,6 +74,28 @@ assert.ok(source.includes("doc.addEventListener('compositionend', onEnd, true)")
 assert.ok(source.includes("doc.addEventListener('focusout', onFocusOut, true)"), 'focusout releases a stale composition')
 assert.ok(source.includes('event.isComposing === true') && source.includes('event.keyCode === 229') && source.includes('performance.now() < composingUntil'), 'IME guard covers flags, legacy keyCode and the closing tail')
 
+// Send lift / fast follow-up: the real editor must remain focusable and
+// visible to the keyboard path while the glyphs ride the ghost. Hiding it
+// with visibility:hidden blurred the contenteditable to BODY and swallowed
+// anything typed right after Enter; the host placeholder (a sibling of the
+// editor) also showed through beneath the clone.
+assert.ok(source.includes('function createSendGhost(panel, cardRect, editorRect, editorStyle)'), 'the send lift has its own disposable controller')
+assert.ok(!source.includes("editor.style.visibility = 'hidden'") && !source.includes("editor.style.visibility = 'visible'"), 'the real editor is never hidden or restored with inline visibility')
+assert.ok(source.includes("panel.setAttribute('data-dsm-send-ghost', '')") && source.includes("panel.removeAttribute('data-dsm-send-ghost')"), 'the ghost marker is added and cleared on the composer card')
+assert.ok(source.includes('-webkit-text-fill-color: transparent !important;') && source.includes('caret-color: transparent !important;'), 'only the real editor glyphs and caret are hidden while the ghost plays')
+assert.ok(source.includes('[data-composer-card][data-dsm-send-ghost] [data-composer-placeholder]'), 'the host placeholder is hidden under the ghost')
+assert.ok(source.includes("const GHOST_RECLAIM_EVENTS = ['keydown', 'beforeinput', 'compositionstart', 'input', 'pointerdown']"), 'the first follow-up input/composition/pointer reclaims the focused editor')
+assert.ok(source.includes('if (pendingBridge !== null || sendCleanup !== null) return'), 'a second gesture cannot replace the active ghost cleanup slot')
+{
+  const sessionStart = source.indexOf("const unsubscribeSession = transcriptSignal.subscribe(() => {")
+  const sessionPin = source.indexOf('releaseComposerPin()', sessionStart)
+  assert.ok(sessionStart > 0 && source.slice(sessionStart, sessionPin).includes('if (sendCleanup !== null) sendCleanup()'), 'a session switch ends the old ghost before the pin is released')
+}
+assert.ok(source.includes('const naturalCard = panel.getBoundingClientRect().height'), 'send collapse measures the whole card in the same unpinned layout')
+assert.ok(source.includes('Math.max(portDrop, bridge.base - naturalCard)'), 'spacer and ghost reserve the full card drop, including non-draft rows')
+assert.ok(source.includes('const from = Math.max(0, Math.min(drop, bridge.drop))'), 'the spacer continues from what it already reserved before animating to the full drop')
+assert.ok(source.includes('if (collapseDropSetter !== null) collapseDropSetter(drop, true)'), 'the ghost follows a card that lost non-draft rows before the collapse starts')
+
 // Disclosure at the tail: the host clamps the scroller when it hides rows in
 // the click task, then our rAF restores them for the height WAAPI. The flush
 // must anchor the bottom in that same task and keep following the floor only
@@ -97,8 +119,11 @@ assert.ok(source.includes("const turnTrigger = target.closest('[data-turn-trigge
 assert.ok(source.includes('toggle.parentElement !== turnTrigger'), 'only the trigger header button toggles its section, not nested body controls')
 assert.ok(source.includes('prepareCardOverlay(turnTrigger, toggle)'), 'closing a trigger preserves its body through a transient overlay')
 assert.ok(source.includes('cloned = cloned.children[path[index]]'), 'trigger overlay hides the cloned header button while keeping its flow space')
-assert.ok(source.includes("html[data-dsm-lazy-live='on']") && source.includes("):not([data-dsm-staged])"), 'long live transcripts lazily contain offscreen rows but never a staged row')
-assert.ok(source.includes('function syncLiveLazy(live)'), 'auto lazy rows are gated to long live transcripts and removed afterwards')
+assert.ok(source.includes("html[data-dsm-lazy-live='on']") && source.includes('[data-dsm-lazy-size]:not([data-dsm-staged])'), 'long live transcripts lazily contain only pre-sized offscreen rows, never a staged row or a brand-new tail row')
+assert.ok(source.includes('function syncLiveLazy(live)') && source.includes('function seedLazyIntrinsicSizes()') && source.includes('function clearLazyIntrinsicSizes()'), 'auto lazy rows are gated to long live transcripts, sized before the layer turns on, and removed afterwards')
+assert.ok(source.includes("row.style.setProperty('contain-intrinsic-size', `auto ${height}px`)"), 'each lazy row receives its real rendered height as the intrinsic placeholder')
+assert.ok(source.includes('if (row && longLive && element.getAttribute(\'data-chat-flow-kind\') !== \'assistant-step\') continue') && source.includes('if (!row && longLive) continue'), 'long-context fast path lets echo/process rows keep natural height while the answer uses Reserve & Lag')
+assert.ok(source.includes('const GHOST_LIFT_MS = 380') && source.includes("const GHOST_EASE = 'cubic-bezier(0.42, 0, 1, 1)'"), 'the send lift spans the host commit window on its own compositor clock')
 assert.ok(source.includes('[data-dsm-staged][data-dsm-stage-band]') && source.includes("element.removeAttribute('data-dsm-stage-band')"), 'stage fade mask is attached only while the band is painted')
 assert.ok(source.includes('function startReserveEntrance(element, total, gap)'), 'assistant row can enter directly through the layout-static reserve path')
 {
@@ -109,7 +134,9 @@ assert.ok(source.includes('function startReserveEntrance(element, total, gap)'),
 }
 assert.ok(source.includes('function beginReserveObservation(element, initialHeight, ownMargin = false)'), 'reserve growth is fed by ResizeObserver border-box records, not scrollHeight polling')
 assert.ok(source.includes('function switchRevealToRow(element)') && source.includes('function maybeSwitchRevealToRow(element)'), 'reveal moves from the flow column onto the covering active row')
-assert.ok(source.includes('easing = `linear(${stops.join(\', \')})`'), 'reserve reveal is one composited linear() transform track')
+assert.ok(source.includes("const GLIDE_EASE = 'cubic-bezier(0.22, 0.61, 0.36, 1)'") && source.includes('function cubicBezierEase(') && source.includes("easing: GLIDE_EASE, fill: 'forwards'"), 'reserve/glide reveal is one composited cubic-bezier transform track')
+assert.ok(source.includes('function dropJsGlideForReserve()') && source.includes('if (target === glideBox) dropJsGlideForReserve()'), 'a reserve track drops the JS follower before taking the same distance on transform')
+assert.ok(source.includes('if (reserveAnims.size > 0) {') && source.includes("if (longLive && element.hasAttribute('data-submission-echo'))"), 'reserve owns positive scroll steps; the host echo bubble is pre-compensated before its scroll write')
 assert.ok(source.includes("if (reserveTail !== null || revealLag > 0.5 || reserveAnims.size > 0) resetGlide()"), 'motion gates cancel active reserve animations')
 {
   const resetBody = source.slice(source.indexOf('function resetGlide()'), source.indexOf('function glideStep('))

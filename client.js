@@ -720,6 +720,21 @@ html[data-dsm-glass='off'] div[data-phase]:has(header[data-window-drag]) header[
   background: transparent;
 }
 
+/* While the outgoing draft rides its ghost, the real editor stays in the
+   focus and keyboard path (visibility:hidden would blur it), but paints no
+   glyphs and hides its caret. The host placeholder is a sibling of the
+   editor, so without this it shows through underneath the lifted copy as
+   soon as the host clears the draft. Both return when the marker goes. */
+[data-composer-card][data-dsm-send-ghost] [contenteditable="true"] {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  caret-color: transparent !important;
+}
+
+[data-composer-card][data-dsm-send-ghost] [data-composer-placeholder] {
+  visibility: hidden !important;
+}
+
 body[data-ds-dark-theme] [data-composer-dock]:not(:empty) {
   background: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) 80%, transparent);
 }
@@ -795,9 +810,12 @@ html[data-dsm-chat='off'] [data-dsm-first-token] {
    Auto mode (data-dsm-lazy-live) is switched on only for long transcripts
    while a send/turn is live. content-visibility:auto skips layout/style/
    paint for the many offscreen rows, so the per-commit cost no longer grows
-   with the whole transcript. Staged rows are excluded because the stage
-   measures their own clamped geometry. The explicit setting still turns it on
-   for every row at all times. */
+   with the whole transcript. Only rows that were pre-sized by the controller
+   ([data-dsm-lazy-size]) join auto mode: rows landing during the turn keep
+   their real layout so the stage measures their actual height (a brand-new
+   tail row would otherwise report the 140px placeholder), and staged rows are
+   excluded because the stage measures their own clamped geometry. The
+   explicit setting still turns it on for every row at all times. */
 html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-step-process-content]) > :is(
     [data-chat-flow-kind],
     [data-chat-group-key]
@@ -805,7 +823,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 html[data-dsm-lazy-live='on'] :is([data-slot="conversation.chat.flow"], [data-step-process-content]) > :is(
     [data-chat-flow-kind],
     [data-chat-group-key]
-  ):not([data-dsm-staged]) {
+  )[data-dsm-lazy-size]:not([data-dsm-staged]) {
   content-visibility: auto;
   contain-intrinsic-size: auto 140px;
 }
@@ -1717,7 +1735,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.0 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.1 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -4916,7 +4934,13 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
        * have to move as one box.
        */
       const COLLAPSE_MS = 200
-      const COLLAPSE_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)'
+      // The send moment runs on a busy main thread: the host commit just
+      // rebuilt the turn. A steep start (the old .22,1,.36,1 curve was 59%
+      // done by the second painted frame) turned the 200ms collapse and lift
+      // into a one-to-three-frame snap. Spread the movement over the middle of
+      // the duration: 18% at 16ms, 39% at 33ms, 59% at 50ms, 86% at 100ms.
+      // Ghost lift, wrapper drift, port collapse and spacer share this curve.
+      const COLLAPSE_EASE = 'cubic-bezier(0.33, 0.7, 0.25, 1)'
 
       const STAGED = 'data-dsm-staged'
 
@@ -5456,6 +5480,12 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           beginReserveObservation(element, initial, true)
           if (reserveTail === null) return false
           const lag = initial + margin
+          // The entrance's own compositor track cancels the host's follow of
+          // this same growth. Mark the scroll as ours before it is dispatched;
+          // without this, onGlideScroll also adds the delta to the live
+          // follower and both compensations stack (the answer pushes the bubble
+          // down by another 40px before the two tracks catch up).
+          reserveWroteAt = performance.now()
           if (lag > 0.5 && !startEntranceReveal(lag)) {
             stopReserveTail()
             return false
@@ -5468,33 +5498,18 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         return true
       }
 
-      /** Cosine 320ms entrance track on the column (or row once it covers the viewport). */
+      /** 320ms eased entrance track on the column (or row once it covers the viewport). */
       function startEntranceReveal(totalLag) {
         const target = reserveTarget !== null && reserveTarget.isConnected ? reserveTarget : glideBox
         if (target === null || !target.isConnected || typeof target.animate !== 'function') return false
+        if (target === glideBox) dropJsGlideForReserve()
         const start = Math.max(1, Math.round(totalLag))
         const duration = 320
-        let previous = 0
-        let lastShown = 0
-        const stops = ['0 0%']
-        for (let elapsed = 4; elapsed <= duration; elapsed += 4) {
-          const progress = elapsed / duration
-          const shown = Math.round(start * (0.5 - 0.5 * Math.cos(Math.PI * progress)))
-          if (shown === lastShown) continue
-          const percent = progress * 100
-          if (percent > 0 && percent < 100) stops.push(`${previous.toFixed(6)} ${percent.toFixed(4)}%`)
-          lastShown = shown
-          previous = shown / start
-          if (percent > 0 && percent <= 100) stops.push(`${previous.toFixed(6)} ${percent.toFixed(4)}%`)
-        }
-        if (previous < 1) stops.push(`${previous.toFixed(6)} 100%`)
-        stops.push('1 100%')
-        const easing = `linear(${stops.join(', ')})`
         let animation = null
         try {
           animation = target.animate(
             [{ transform: `translateY(${start}px)` }, { transform: 'translateY(0px)' }],
-            { duration, easing, fill: 'forwards' },
+            { duration, easing: ENTRANCE_EASE, fill: 'forwards' },
           )
         } catch { return false }
         reserveAnims.add(animation)
@@ -5742,9 +5757,37 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         const heights = ready.map(element => Math.max(element.getBoundingClientRect().height, element.scrollHeight))
         const gaps = ready.map(element => gapOf(element))
         // Write pass.
+        // Long-context fast path: while auto lazy is live the transcript is
+        // already hundreds of rows deep. Animating the echo/context/process
+        // rows by max-height + margin writes makes every one of those frames
+        // relayout the column and drive the host's scroll followers; the
+        // user's bubble also lands much sooner when it simply keeps its real
+        // height and plays the compositor-only X settle. Only the streaming
+        // answer row still uses Reserve & Lag (a transform track).
+        const longLive = document.documentElement.dataset.dsmLazyLive === 'on'
         for (let index = 0; index < ready.length; index += 1) {
           const element = ready[index]
           const row = element.hasAttribute('data-chat-flow-kind')
+          // The host's immediate user bubble (`[data-submission-echo]`) is a
+          // transient direct child of the flow, not a flow-kind row. It is
+          // inserted first, with the canonical user row following ~150ms
+          // later. Pre-compensate its height with the same compositor column
+          // translate as the answer entrance: the host's follow then moves the
+          // real scroll while the column holds still, and the track eases the
+          // two apart. Waiting for the scroll event is one painted frame too
+          // late — the top of the bubble was already cut by then.
+          if (longLive && element.hasAttribute('data-submission-echo')) {
+            const lag = Math.max(0, heights[index]) + Math.max(0, gaps[index])
+            if (lag > 0.5 && canAnimateReveal()) {
+              cancelReserveAnimations()
+              reserveTarget = null
+              reserveWroteAt = performance.now()
+              startEntranceReveal(lag)
+            }
+            continue
+          }
+          if (row && longLive && element.getAttribute('data-chat-flow-kind') !== 'assistant-step') continue
+          if (!row && longLive) continue
           // Tiny rows (action buttons, separators) read better when they simply
           // appear; playing them would just add flicker. A flow row is always
           // played, even when the host inserted it empty and fills it a commit
@@ -5926,6 +5969,44 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
        * `lazyRows=on` keeps the existing always-on rule; sessions that are
        * short or idle keep native rendering untouched.
        */
+      const LAZY_SEEDED = 'data-dsm-lazy-size'
+      /**
+       * Give every row its real height as the placeholder BEFORE turning on
+       * content-visibility:auto.
+       *
+       * Without this, `contain-intrinsic-size:auto 140px` was used for every
+       * offscreen row at the moment the live attribute flipped on: the 400-row
+       * transcript's scrollHeight collapsed from ~266k to ~62k, the viewport
+       * was clamped/re-pinned, and the send frame paid a giant re-layout.
+       * Seeding the real block sizes keeps scrollHeight identical while still
+       * allowing the browser to skip style/layout/paint for offscreen rows.
+       * Reads are batched before writes so the walk costs one layout at most.
+       */
+      function seedLazyIntrinsicSizes() {
+        if (typeof document === 'undefined') return 0
+        const rows = [...document.querySelectorAll(':is([data-slot="conversation.chat.flow"], [data-step-process-content]) > :is([data-chat-flow-kind], [data-chat-group-key])')]
+        const sizes = []
+        for (const row of rows) {
+          if (row.hasAttribute(STAGED)) continue
+          const height = row.getBoundingClientRect().height
+          if (height > 0.5) sizes.push([row, Math.round(height * 100) / 100])
+        }
+        for (const [row, height] of sizes) {
+          row.style.setProperty('contain-intrinsic-size', `auto ${height}px`)
+          row.setAttribute(LAZY_SEEDED, '')
+        }
+        return sizes.length
+      }
+
+      /** Drop the inline intrinsic sizes together with the live lazy layer. */
+      function clearLazyIntrinsicSizes() {
+        if (typeof document === 'undefined') return
+        for (const row of document.querySelectorAll(`[${LAZY_SEEDED}]`)) {
+          row.style.removeProperty('contain-intrinsic-size')
+          row.removeAttribute(LAZY_SEEDED)
+        }
+      }
+
       function syncLiveLazy(live) {
         if (typeof document === 'undefined') return
         const root = document.documentElement
@@ -5934,9 +6015,15 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         const long = flow !== null && flow.isConnected && flow.childElementCount >= 48
         const on = live === true && !off() && long && root.dataset.dsmLazyRows !== 'on'
         if (on) {
-          if (root.dataset.dsmLazyLive !== 'on') root.dataset.dsmLazyLive = 'on'
-        } else if (root.hasAttribute('data-dsm-lazy-live')) {
-          root.removeAttribute('data-dsm-lazy-live')
+          if (root.dataset.dsmLazyLive !== 'on') {
+            PERF.time('lazy:seed', () => seedLazyIntrinsicSizes())
+            root.dataset.dsmLazyLive = 'on'
+          }
+        } else {
+          if (root.hasAttribute('data-dsm-lazy-live')) root.removeAttribute('data-dsm-lazy-live')
+          // Explicit lazyRows=on always seeds itself through its own lifecycle;
+          // the auto-live layer only cleans the rows it sized.
+          if (root.dataset.dsmLazyRows !== 'on') clearLazyIntrinsicSizes()
         }
       }
 
@@ -6013,12 +6100,28 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       function animateBridgeSpacer(drop) {
         if (bridge === null || !(drop > 0.5) || !bridge.spacer.isConnected) return
         stopSpacerAnim(bridge)
+        // The spacer may already hold part of the reservation: when the host
+        // clears an attachment strip in the same commit, the card observer
+        // grows it before the draft-port collapse starts. Continue from that
+        // height instead of snapping back to zero and re-growing the gap.
+        const from = Math.max(0, Math.min(drop, bridge.drop))
         bridge.drop = drop
         bridge.animated = true
-        bridge.spacerAnim = safeAnimate(bridge.spacer,
-          [{ height: '0px' }, { height: `${drop.toFixed(2)}px` }],
+        bridge.spacer.style.height = `${from.toFixed(2)}px`
+        if (!(drop - from > 0.5)) {
+          bridge.spacer.style.height = `${drop.toFixed(2)}px`
+          return
+        }
+        const animation = safeAnimate(bridge.spacer,
+          [{ height: `${from.toFixed(2)}px` }, { height: `${drop.toFixed(2)}px` }],
           { duration: COLLAPSE_MS, easing: COLLAPSE_EASE, fill: 'forwards' },
         )
+        if (animation === null) {
+          bridge.animated = false
+          bridge.spacer.style.height = `${drop.toFixed(2)}px`
+          return
+        }
+        bridge.spacerAnim = animation
       }
 
       /** Drop the spacer's animation so an inline height can take over again. */
@@ -6097,6 +6200,11 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         if (Math.abs(drop - bridge.drop) < 0.5) return
         bridge.drop = drop
         bridge.spacer.style.height = `${drop}px`
+        // A commit that removes non-draft rows (the attachment strip) lowers
+        // the card top immediately. Move the outgoing clone down with it in
+        // this same delivery so it stays glued to the editor until the collapse
+        // begins; `setDrop(..., true)` writes one transform and reads nothing.
+        if (collapseDropSetter !== null) collapseDropSetter(drop, true)
         // Once the row has landed, the collapse tail decides when to settle:
         // release only after the height stops changing.
         if (bridge.landed) scheduleFinish()
@@ -6164,11 +6272,11 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           + (Number.parseFloat(style.marginTop) || 0)
           + (Number.parseFloat(style.marginBottom) || 0)
         PERF.trace('bridge.pay', `row=${bridge.rowHeight.toFixed(0)} drop=${bridge.drop.toFixed(0)} pinned=${bridge.pinned ? 1 : 0}`)
-        finishBridge(true)
+        finishBridge(true, false, true)
       }
 
       /** Phase 3: pay the compensation back, then glide upward once. */
-      function finishBridge(settled, expired = false) {
+  function finishBridge(settled, expired = false, force = false) {
         if (bridge === null) return
         // The collapse still owns the spacer from the pin until its animation
         // settles; paying the reservation back now would count the same drop
@@ -6176,7 +6284,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // than the row. Both flags are cleared by the animation's finish, the
         // draft watch's timeout, or the pin release, so this cannot latch — and
         // the cap keeps a stuck animation from holding the bridge anyway.
-        if ((heightAnim !== null || composerPin !== null) && bridge.deferred < 100) {
+    if (!force && (heightAnim !== null || composerPin !== null) && bridge.deferred < 100) {
           bridge.deferred += 1
           if (bridge.settle !== 0) clearTimeout(bridge.settle)
           bridge.settle = window.setTimeout(() => finishBridge(settled), 40)
@@ -6287,6 +6395,202 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         return nodes.some(node => node.getClientRects().length > 0 && (node.children.length === 0 || /IMG|SVG|CANVAS/.test(node.tagName)))
       }
 
+      /**
+       * The outgoing draft's lift, isolated from the rest of the send timeline.
+       *
+       * One compositor-only clone of the editor leaves through the card's top
+       * edge. The real editor is NOT hidden with visibility:hidden: that blurs
+       * a focused contenteditable, so after Enter the next keystrokes went to
+       * <body> and were lost. Instead the card carries a marker that hides
+       * only the glyphs, caret and host placeholder; the real editor stays
+       * focused and accepting input.
+       *
+       * The marker is also the ghost's lifetime. The first keystroke,
+       * composition, paste or pointer down inside the composer reclaims the
+       * field immediately: the clone is removed and the typed text becomes
+       * visible in the same task, without touching the composer collapse or
+       * the bridge spacer that are already running beneath it.
+       *
+       * @param {Element} panel - the composer card.
+       * @param {DOMRect} cardRect - card geometry measured before the commit.
+       * @param {DOMRect} editorRect - real editor geometry in the same layout.
+       * @param {CSSStyleDeclaration} editorStyle - computed draft typography.
+       * @returns {{ play: () => (((drop: number) => void) | null), dispose: () => void }}
+       */
+      // The host commits the turn in several React passes right after Enter
+      // (measured 100-350ms on a long transcript). A steep 280ms ease-out had
+      // already clipped the clone out of the card by ~130ms, leaving the
+      // reader staring at a frozen composer until the bubble arrived. Ease in
+      // over 380ms: ~11% at 100ms, ~39% at 200ms, ~79% at 300ms. A one-line
+      // clone clips out around 300ms (taller drafts a little later), so it
+      // stays visibly in motion through the host-commit window and hands
+      // over to the bubble/collapse just as it leaves the top edge. The
+      // ghost's own marker ends with this one clock.
+      const GHOST_LIFT_MS = 380
+      const GHOST_EASE = 'cubic-bezier(0.42, 0, 1, 1)'
+      const GHOST_MODIFIER_KEYS = new Set([
+        'Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'Fn', 'FnLock', 'OS',
+      ])
+      const GHOST_RECLAIM_EVENTS = ['keydown', 'beforeinput', 'compositionstart', 'input', 'pointerdown']
+
+      function createSendGhost(panel, cardRect, editorRect, editorStyle) {
+        const wrapper = document.createElement('div')
+        wrapper.setAttribute('aria-hidden', 'true')
+        wrapper.setAttribute('data-dsm-send-overlay', '')
+        Object.assign(wrapper.style, {
+          position: 'fixed',
+          left: `${cardRect.left}px`,
+          top: `${cardRect.top}px`,
+          width: `${cardRect.width}px`,
+          height: `${cardRect.height}px`,
+          overflow: 'hidden',
+          borderRadius: getComputedStyle(panel).borderRadius,
+          pointerEvents: 'none',
+          zIndex: '1200',
+          // Hidden until the microtask confirms the send, so a cancelled
+          // gesture never paints the clone.
+          visibility: 'hidden',
+        })
+        // The clone is taken now, while the draft is still in the editor.
+        const clone = PERF.time('enter:clone', () => panel.querySelector('[contenteditable="true"]').cloneNode(true))
+        PERF.count('enter:clone-nodes', clone.querySelectorAll('*').length + 1)
+        clone.removeAttribute('id')
+        clone.setAttribute('aria-hidden', 'true')
+        clone.setAttribute('inert', '')
+        Object.assign(clone.style, {
+          position: 'absolute',
+          left: `${editorRect.left - cardRect.left}px`,
+          top: `${editorRect.top - cardRect.top}px`,
+          width: `${editorRect.width}px`,
+          margin: '0',
+          pointerEvents: 'none',
+          boxSizing: editorStyle.boxSizing,
+          padding: editorStyle.padding,
+          fontFamily: editorStyle.fontFamily,
+          fontSize: editorStyle.fontSize,
+          fontWeight: editorStyle.fontWeight,
+          fontStyle: editorStyle.fontStyle,
+          lineHeight: editorStyle.lineHeight,
+          letterSpacing: editorStyle.letterSpacing,
+          color: editorStyle.color,
+          textAlign: editorStyle.textAlign,
+          textIndent: editorStyle.textIndent,
+          whiteSpace: editorStyle.whiteSpace,
+          wordBreak: editorStyle.wordBreak,
+          overflowWrap: editorStyle.overflowWrap,
+          direction: editorStyle.direction,
+          tabSize: editorStyle.tabSize,
+        })
+        // Match the editor's own box height; otherwise the clone's intrinsic
+        // height can differ by a pixel when fonts/subpixel rounding differ.
+        clone.style.minHeight = `${editorRect.height}px`
+        wrapper.append(clone)
+        document.body.append(wrapper)
+
+        let live = false
+        let settled = false
+        /** Current wrapper offset: follows the card's top edge downward. */
+        let dropCurrent = 0
+        let drift = null
+        let cloneAnimation = null
+
+        /**
+         * Follow the card's top edge down as the collapse gives height back.
+         *
+         * The wrapper stays at the pre-send rect; the draft inside it moves
+         * down by exactly the height the card lost, so the clone stays glued
+         * to the real editor while the card shrinks. One animation, no layout
+         * reads in any frame.
+         */
+        const setDrop = (drop, immediate = false) => {
+          if (!live || settled) return
+          const target = Math.max(0, Number.isFinite(drop) ? drop : 0)
+          if (immediate) {
+            if (drift !== null) { try { drift.cancel() } catch { /* settled */ } drift = null }
+            dropCurrent = target
+            wrapper.style.translate = `0 ${target.toFixed(2)}px`
+            return
+          }
+          if (Math.abs(target - dropCurrent) < 0.25) return
+          if (drift !== null) { try { drift.cancel() } catch { /* settled */ } drift = null }
+          const from = dropCurrent
+          // Keep the static value at the previous target so cancelling a
+          // replaced drift animation never snaps the wrapper back to zero.
+          wrapper.style.translate = `0 ${from.toFixed(2)}px`
+          dropCurrent = target
+          drift = safeAnimate(wrapper,
+            [{ translate: `0 ${from.toFixed(2)}px` }, { translate: `0 ${target.toFixed(2)}px` }],
+            { duration: COLLAPSE_MS, easing: COLLAPSE_EASE, fill: 'forwards' },
+          )
+          if (drift === null) wrapper.style.translate = `0 ${target.toFixed(2)}px`
+        }
+
+        function onReclaim(event) {
+          if (!live || settled) return
+          const target = event.target
+          if (typeof Element !== 'undefined' && !(target instanceof Element)) return
+          if (target === null || target === undefined || typeof panel.contains !== 'function' || !panel.contains(target)) return
+          // Holding a modifier on its own is not the next message yet and
+          // must not cancel the lift; any real key does.
+          if (event.type === 'keydown' && (typeof event.key !== 'string' || GHOST_MODIFIER_KEYS.has(event.key))) return
+          finalize()
+        }
+
+        function startListening() {
+          for (const type of GHOST_RECLAIM_EVENTS) document.addEventListener(type, onReclaim, true)
+        }
+
+        function stopListening() {
+          for (const type of GHOST_RECLAIM_EVENTS) document.removeEventListener(type, onReclaim, true)
+        }
+
+        /** One exit door for the ghost; it never touches the pin or bridge. */
+        const finalize = () => {
+          if (settled) return
+          settled = true
+          live = false
+          stopListening()
+          if (cloneAnimation !== null) {
+            try { cloneAnimation.cancel() } catch { /* settled */ }
+            cloneAnimation = null
+          }
+          if (drift !== null) { try { drift.cancel() } catch { /* settled */ } drift = null }
+          wrapper.remove()
+          panel.removeAttribute('data-dsm-send-ghost')
+          if (sendCleanup === finalize) sendCleanup = null
+          if (collapseDropSetter === setDrop) collapseDropSetter = null
+        }
+
+        function play() {
+          const playDone = PERF.mark('enter:play')
+          try {
+            if (settled) return null
+            const distance = Math.max(0, editorRect.bottom - cardRect.top + 12)
+            wrapper.style.visibility = ''
+            panel.setAttribute('data-dsm-send-ghost', '')
+            live = true
+            startListening()
+            sendCleanup = finalize
+            try {
+              cloneAnimation = clone.animate(
+                [{ translate: '0 0' }, { translate: `0 -${distance}px` }],
+                { duration: GHOST_LIFT_MS, easing: GHOST_EASE, fill: 'forwards' },
+              )
+            } catch {
+              // WAAPI refused the animation: drop the ghost and its marker
+              // immediately rather than hiding the real draft without a copy.
+              finalize()
+              return null
+            }
+            cloneAnimation.onfinish = () => finalize()
+            cloneAnimation.oncancel = () => finalize()
+            return setDrop
+          } finally { playDone() }
+        }
+
+        return { play, dispose: finalize }
+      }
+
       function fadeText(event) {
         // A second gesture while a send already owns the composer (focused
         // Send + Enter, double click, held repeat) must not start a second
@@ -6295,7 +6599,11 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // reservation) would otherwise allocate two ghosts for one send.
         // Later sends are gated by the empty-draft check, and focused non-editor
         // controls no longer enter this path at all.
-        if (pendingBridge !== null) return
+        // One send timeline at a time. `pendingBridge` covers the microtask
+        // before confirmation; `sendCleanup` is the live ghost, so a second
+        // gesture (held Enter, focused Send, double click) can never replace
+        // the first ghost's cleanup slot or start a second overlay.
+        if (pendingBridge !== null || sendCleanup !== null) return
         const panel = card()
         if (panel === null) return
         const editor = panel.querySelector('[contenteditable="true"]')
@@ -6369,13 +6677,15 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         if (!hasText) {
           // Attachment-only send: no text ghost, but the viewport claim and
           // bridge still belong to the gesture.
-          markLive()
           const confirmOnly = () => {
             if (event !== undefined && event.defaultPrevented) {
               pendingBridge = null
               endSendView(true)
               return
             }
+            // Only an accepted send opens the live turn window. Marking it at
+            // gesture time kept a host-blocked Enter "live" for the 4s tail.
+            markLive()
             if (DIAG.enabled) diagStartSend()
             beginSendView()
             beginBridge()
@@ -6385,6 +6695,12 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           else Promise.resolve().then(confirmOnly)
           return
         }
+        // Seed the transparent lazy layer BEFORE building the ghost overlay,
+        // while the keydown task's layout is still clean. Doing this inside
+        // the confirm microtask after the overlay was appended forced a
+        // layout with the new fixed clone and cost ~19ms on a 500-row page.
+        // `markLive()` sees the attribute already on, so it never re-seeds.
+        syncLiveLazy(true)
         PERF.read('enter:rect')
         const cardRect = PERF.time('enter:card-rect', () => panel.getBoundingClientRect())
         // Measure the draft box in the same clean layout as the card. Reading
@@ -6395,137 +6711,18 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // Hold the pre-send height across the host commit, so the collapse has
         // something real to animate from instead of popping back up.
         PERF.time('enter:pin-composer', () => pinComposerForSend(panel))
-        markLive()
         if (cardRect.width < 4 || cardRect.height < 4) {
           finishBridge(false)
           return
         }
-        const wrapper = document.createElement('div')
-        wrapper.setAttribute('aria-hidden', 'true')
-        wrapper.setAttribute('data-dsm-send-overlay', '')
-        Object.assign(wrapper.style, {
-          position: 'fixed',
-          left: `${cardRect.left}px`,
-          top: `${cardRect.top}px`,
-          width: `${cardRect.width}px`,
-          height: `${cardRect.height}px`,
-          overflow: 'hidden',
-          borderRadius: getComputedStyle(panel).borderRadius,
-          pointerEvents: 'none',
-          zIndex: '1200',
-          // Hidden until the microtask confirms the send, so a cancelled
-          // gesture never paints the clone.
-          visibility: 'hidden',
-        })
-        // The clone is taken now, while the draft is still in the editor.
-        const clone = PERF.time('enter:clone', () => editor.cloneNode(true))
-        PERF.count('enter:clone-nodes', clone.querySelectorAll('*').length + 1)
-        clone.removeAttribute('id')
-        clone.setAttribute('aria-hidden', 'true')
-        clone.setAttribute('inert', '')
-        Object.assign(clone.style, {
-          position: 'absolute',
-          left: `${editorRectAtSend.left - cardRect.left}px`,
-          top: `${editorRectAtSend.top - cardRect.top}px`,
-          width: `${editorRectAtSend.width}px`,
-          margin: '0',
-          pointerEvents: 'none',
-          boxSizing: editorStyleAtSend.boxSizing,
-          padding: editorStyleAtSend.padding,
-          fontFamily: editorStyleAtSend.fontFamily,
-          fontSize: editorStyleAtSend.fontSize,
-          fontWeight: editorStyleAtSend.fontWeight,
-          fontStyle: editorStyleAtSend.fontStyle,
-          lineHeight: editorStyleAtSend.lineHeight,
-          letterSpacing: editorStyleAtSend.letterSpacing,
-          color: editorStyleAtSend.color,
-          textAlign: editorStyleAtSend.textAlign,
-          textIndent: editorStyleAtSend.textIndent,
-          whiteSpace: editorStyleAtSend.whiteSpace,
-          wordBreak: editorStyleAtSend.wordBreak,
-          overflowWrap: editorStyleAtSend.overflowWrap,
-          direction: editorStyleAtSend.direction,
-          tabSize: editorStyleAtSend.tabSize,
-        })
-        // Match the editor's own box height; otherwise the clone's intrinsic
-        // height can differ by a pixel when fonts/subpixel rounding differ.
-        clone.style.minHeight = `${editorRectAtSend.height}px`
-        wrapper.append(clone)
-        document.body.append(wrapper)
+        const ghost = createSendGhost(panel, cardRect, editorRectAtSend, editorStyleAtSend)
 
         const abort = () => {
-          wrapper.remove()
+          ghost.dispose()
+          syncLiveLazy(false)
           pendingBridge = null
           finishBridge(false)
           releaseComposerPin()
-        }
-
-        const play = () => {
-          const playDone = PERF.mark('enter:play')
-          try {
-          const distance = Math.max(0, editorRectAtSend.bottom - cardRect.top + 12)
-          wrapper.style.visibility = ''
-          editor.style.visibility = 'hidden'
-          let live = true
-          let settled = false
-          let drift = null
-          let cloneAnimation = null
-          /** Declared before `finalize` so its cleanup never hits a TDZ. */
-          let setDrop = null
-          // One exit door for the send state. Nothing here pins layout: the
-          // card collapses on its own (React clears the draft, the card
-          // ResizeObserver eases the draft scrollport), so the text slide and
-          // the height collapse start on the same frame and share one timeline.
-          const finalize = () => {
-            if (settled) return
-            settled = true
-            live = false
-            if (cloneAnimation !== null) {
-              try { cloneAnimation.cancel() } catch { /* settled */ }
-              cloneAnimation = null
-            }
-            if (drift !== null) { try { drift.cancel() } catch { /* settled */ } drift = null }
-            wrapper.remove()
-            editor.style.removeProperty('visibility')
-            if (sendCleanup === finalizeAbort) sendCleanup = null
-            if (setDrop !== null && collapseDropSetter === setDrop) collapseDropSetter = null
-          }
-          const finalizeAbort = () => finalize()
-          sendCleanup = finalizeAbort
-          /**
-           * Follow the card's top edge down as the collapse gives height back.
-           *
-           * The wrapper stays at the pre-send rect; the draft inside it moves
-           * down by exactly the height the card lost, so the clone stays glued
-           * to the real editor while the card shrinks. This used to be a rAF
-           * loop reading two rects per frame — two forced layouts per frame for
-           * 280ms, on the heaviest path in the app. The collapse's duration and
-           * curve are known, so the same motion is one animation that touches
-           * no layout at all.
-           */
-          setDrop = drop => {
-            if (!live || !(drop > 0.5)) return
-            if (drift !== null) { try { drift.cancel() } catch { /* settled */ } }
-            drift = safeAnimate(wrapper,
-              [{ translate: '0 0' }, { translate: `0 ${drop.toFixed(2)}px` }],
-              { duration: COLLAPSE_MS, easing: COLLAPSE_EASE, fill: 'forwards' },
-            )
-          }
-          try {
-            cloneAnimation = clone.animate(
-              [{ translate: '0 0' }, { translate: `0 -${distance}px` }],
-              { duration: 280, easing: COLLAPSE_EASE, fill: 'forwards' },
-            )
-          } catch {
-            // WAAPI refused the animation: restore the editor immediately
-            // rather than stranding visibility:hidden on the real draft.
-            finalize()
-            return null
-          }
-          cloneAnimation.onfinish = () => finalize()
-          cloneAnimation.oncancel = () => finalize()
-          return setDrop
-          } finally { playDone() }
         }
 
         const confirm = () => {
@@ -6533,6 +6730,9 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
             abort()
             return
           }
+          // Arm the live window only once the host has accepted the gesture;
+          // this still runs in the confirmation microtask, before the commit.
+          markLive()
           // The spacer goes in here: after the host commit, before paint, so
           // the collapse cannot clamp the viewport and a blocked send never
           // inserts anything.
@@ -6545,7 +6745,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           // The composer now eases from its pinned pre-send height down to the
           // natural one — one animation, one owner, no re-expand — but only
           // once the commit that produced it has been laid out.
-          collapseDropSetter = play()
+          collapseDropSetter = ghost.play()
           scheduleCollapse(panel)
         }
         if (event === undefined) {
@@ -6657,6 +6857,9 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         const from = composerPinHeight
         port.style.removeProperty('height')
         const natural = port.getBoundingClientRect().height
+        // Same clean layout: the card without the pin also includes every
+        // non-draft row the commit removed (attachment strip, notice, ...).
+        const naturalCard = panel.getBoundingClientRect().height
         if (!(natural > 1 && from > natural + 1)) {
           // The host has cleared the editor but not yet committed the collapsed
           // layout. Put the pin back (no frame paints unpinned) and retry next
@@ -6674,7 +6877,10 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         }
         PERF.trace('composer.collapse.instant', `from=${from.toFixed(0)} natural=${natural.toFixed(0)} bridge=${bridge !== null ? 1 : 0}`)
         if (bridge !== null) {
-          const drop = from - natural
+          const portDrop = from - natural
+          const drop = bridge.base > 0 && naturalCard > 1
+            ? Math.max(portDrop, bridge.base - naturalCard)
+            : portDrop
           bridge.drop = drop
           bridge.animated = false
           if (bridge.spacer.isConnected) bridge.spacer.style.height = `${drop.toFixed(2)}px`
@@ -6749,9 +6955,17 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // task (no frame is painted unclipped).
         port.style.removeProperty('height')
         const natural = port.getBoundingClientRect().height
+        // Same clean layout: total card height without the pin. The spacer and
+        // the ghost track the card's top edge, so they must reserve the whole
+        // card drop, not only the draft-port slice (an attachment strip adds
+        // height without resizing the port).
+        const naturalCard = panel.getBoundingClientRect().height
         if (natural > 1 && from > natural + 1) {
           port.style.height = `${from.toFixed(2)}px`
-          const drop = from - natural
+          const portDrop = from - natural
+          const drop = bridge !== null && bridge.base > 0 && naturalCard > 1
+            ? Math.max(portDrop, bridge.base - naturalCard)
+            : portDrop
           PERF.trace('composer.collapse', `from=${from.toFixed(1)} natural=${natural.toFixed(1)}`)
           const animation = safeAnimate(port,
             [{ height: `${from.toFixed(2)}px` }, { height: `${natural.toFixed(2)}px` }],
@@ -7150,6 +7364,41 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
        */
       const GLIDE_OMEGA = 2000 / GLIDE_TAU
       /**
+       * Evaluate a CSS cubic-bezier numerically. Keeping the easing to a
+       * standard cubic-bezier (instead of WAAPI's linear() function) is what
+       * lets Chromium hand the whole transform track to the compositor. A
+       * main-thread animation loses its start during a 60–120ms React commit
+       * and catches up in one step when the thread returns — the visible
+       * "jump" this follower exists to remove.
+       */
+      function cubicBezierEase(x1, y1, x2, y2) {
+        const cx = 3 * x1
+        const bx = 3 * (x2 - x1) - cx
+        const ax = 1 - cx - bx
+        const cy = 3 * y1
+        const by = 3 * (y2 - y1) - cy
+        const ay = 1 - cy - by
+        return t => {
+          if (t <= 0) return 0
+          if (t >= 1) return 1
+          let s = t
+          for (let i = 0; i < 8; i += 1) {
+            const x = ((ax * s + bx) * s + cx) * s
+            const dx = (3 * ax * s + 2 * bx) * s + cx
+            if (Math.abs(x - t) < 1e-5) break
+            const next = s - (x - t) / (dx !== 0 ? dx : 1e-6)
+            if (!Number.isFinite(next)) break
+            s = Math.min(1, Math.max(0, next))
+          }
+          return ((ay * s + by) * s + cy) * s
+        }
+      }
+      const GLIDE_EASE = 'cubic-bezier(0.22, 0.61, 0.36, 1)'
+      const GLIDE_EASE_FN = cubicBezierEase(0.22, 0.61, 0.36, 1)
+      const ENTRANCE_EASE = 'cubic-bezier(0.37, 0, 0.63, 1)'
+      const ENTRANCE_EASE_FN = cubicBezierEase(0.37, 0, 0.63, 1)
+      const GLIDE_TRACK_MS = 380
+      /**
        * How long after a growth write a scroll delta still counts as ours.
        *
        * The stage writes every ~32ms, so this swallows the host's follow of our
@@ -7174,6 +7423,20 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       let glideUserUntil = 0
       let glidePointer = false
       let glideCleanup = null
+      /**
+       * The live follower on the compositor.
+       *
+       * The host follows every committed growth with a discrete scrollTop
+       * write. The old follower integrated that distance on the main thread
+       * each rAF, so a long React commit (the normal case after a send on a
+       * long transcript) froze the compensation at its previous offset and the
+       * next main-thread frame showed a large jump. Starting a WAAPI translate
+       * track here hands the same critically damped curve to the compositor:
+       * it keeps advancing at the display refresh even while React holds the
+       * main thread. A later scroll step reads the carried position
+       * analytically and starts a new track, so its position never jumps.
+       */
+      let glideTrack = null
       /**
        * Reserve & Lag ledger for the held streaming row.
        *
@@ -7201,18 +7464,97 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       const glideLive = () => glideFlow !== null && glideFlow.isConnected
         && glideScroller !== null && glideScroller.isConnected
         && !document.hidden && !off() && !followOff() && !viewportHeld()
-        && bridge === null && pendingBridge === null && turnActive()
+        && turnActive()
+
+      /** Whether the compositor can carry the follower's translate track. */
+      function canGlideOnCompositor() {
+        return glideMode === 'style' && glideBox !== null && glideBox.isConnected
+          && typeof glideBox.animate === 'function' && canAnimateReveal()
+          && document.documentElement.dataset.dsmLazyLive === 'on'
+          && reserveAnims.size === 0
+      }
+
+      /** The position the running glide track has at `now`. */
+      function glideTrackLag(now = performance.now()) {
+        const track = glideTrack
+        if (track === null) return 0
+        const elapsed = Math.min(track.duration, Math.max(0, now - track.startedAt))
+        if (elapsed >= track.duration) return 0
+        const progress = elapsed / track.duration
+        return track.start * (1 - GLIDE_EASE_FN(progress))
+      }
+
+      function cancelGlideTrack() {
+        const track = glideTrack
+        if (track === null) return
+        glideTrack = null
+        try { track.animation.cancel() } catch { /* settled */ }
+        syncLayerHint()
+      }
+
+      /** Start one compositor translate from `offset` to rest. */
+      function startGlideTrack(offset) {
+        if (glideBox === null || !glideBox.isConnected) return false
+        const start = Math.round(offset)
+        if (Math.abs(start) < 1) return false
+        const duration = GLIDE_TRACK_MS
+        let animation = null
+        try {
+          animation = glideBox.animate(
+            [{ transform: `translateY(${start}px)` }, { transform: 'translateY(0px)' }],
+            { duration, easing: GLIDE_EASE, fill: 'forwards' },
+          )
+        } catch { return false }
+        glideTrack = { animation, startedAt: performance.now(), duration, start, target: glideBox }
+        syncLayerHint()
+        const done = () => {
+          if (glideTrack === null || glideTrack.animation !== animation) return
+          glideTrack = null
+          syncLayerHint()
+          try { animation.cancel() } catch { /* settled */ }
+        }
+        animation.onfinish = done
+        animation.oncancel = done
+        return true
+      }
+
+      /** Start one compositor translate from `offset` to rest. */
+      function startGlideTrack(offset) {
+        if (glideBox === null || !glideBox.isConnected) return false
+        const start = Math.round(offset)
+        if (Math.abs(start) < 1) return false
+        const { easing, duration } = glideEasing(start)
+        let animation = null
+        try {
+          animation = glideBox.animate(
+            [{ transform: `translateY(${start}px)` }, { transform: 'translateY(0px)' }],
+            { duration, easing, fill: 'forwards' },
+          )
+        } catch { return false }
+        glideTrack = { animation, startedAt: performance.now(), duration, start, target: glideBox }
+        syncLayerHint()
+        const done = () => {
+          if (glideTrack === null || glideTrack.animation !== animation) return
+          glideTrack = null
+          syncLayerHint()
+          try { animation.cancel() } catch { /* settled */ }
+        }
+        animation.onfinish = done
+        animation.oncancel = done
+        return true
+      }
 
       /** Keep the flow box on one compositor layer while any transform is moving. */
       function syncLayerHint() {
         if (glideBox === null || glideMode !== 'style') return
         const onFlow = reserveAnims.size > 0 && (reserveTarget === null || reserveTarget === glideBox)
-        const need = glidePx !== 0 || onFlow
+        const need = glideTrack !== null || glidePx !== 0 || onFlow
         if (need === glideWill) return
         glideWill = need
         if (need) glideBox.style.willChange = 'transform'
         else glideBox.style.removeProperty('will-change')
       }
+
 
       function cancelReserveAnimations() {
         reserveTrack = null
@@ -7228,7 +7570,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         syncLayerHint()
       }
 
-      /** Test the composited linear() transform track once; fall back if unsupported. */
+      /** Test a tiny compositor-capable transform track once; cache the answer. */
       function canAnimateReveal() {
         if (additiveChecked) return additiveOk
         additiveChecked = true
@@ -7237,7 +7579,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         try {
           const probe = glideBox.animate(
             [{ transform: 'translateY(1px)' }, { transform: 'translateY(0px)' }],
-            { duration: 1, easing: 'linear(0, 1)', fill: 'forwards' },
+            { duration: 1, easing: 'linear', fill: 'forwards' },
           )
           additiveOk = probe.effect !== null && probe.effect !== undefined
           probe.cancel()
@@ -7248,67 +7590,38 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       /** Analytic lag of the single reveal track at the elapsed time. */
       function reserveTrackLag(elapsed) {
         if (reserveTrack === null) return 0
-        if (reserveTrack.mode === 'entrance') {
-          const progress = Math.min(1, Math.max(0, elapsed / reserveTrack.duration))
-          const shown = Math.round(reserveTrack.start * (0.5 - 0.5 * Math.cos(Math.PI * progress)))
-          return Math.max(0, reserveTrack.start - shown)
-        }
-        const sample = 4
-        let lag = reserveTrack.start
-        let spent = 0
-        while (lag >= 0.6 && spent + sample <= elapsed && spent < reserveTrack.duration) {
-          const minRate = 1 - Math.pow(1 - STAGE_MIN_RATE, sample / 16.6667)
-          const rate = Math.min(1, Math.max(revealRate(lag, sample), minRate))
-          lag *= 1 - rate
-          spent += sample
-        }
-        return lag >= 0.6 ? lag : 0
+        const progress = Math.min(1, Math.max(0, elapsed / reserveTrack.duration))
+        const ease = reserveTrack.mode === 'entrance' ? ENTRANCE_EASE_FN : GLIDE_EASE_FN
+        return Math.max(0, reserveTrack.start * (1 - ease(progress)))
       }
 
-      /** Start a single linear() reveal track from the given whole-pixel lag. */
+      /**
+       * Drop a main-thread follower amount that was installed for a scroll
+       * step before the reserve track saw the same growth. The reserve track
+       * is about to carry that distance on `transform`; leaving the older JS
+       * follower on `translate` applied both at once and shoved the bubble
+       * down by its own height before both eased back.
+       */
+      function dropJsGlideForReserve() {
+        if (glideFrame !== 0) stopGlideFrame()
+        glideOffset = 0
+        glideVelocity = 0
+        revealLag = 0
+        applyGlide()
+      }
+
+      /** Start a single compositor reveal track from the given whole-pixel lag. */
       function startRevealTrack(value) {
         const target = reserveTarget !== null && reserveTarget.isConnected ? reserveTarget : glideBox
         if (target === null || !target.isConnected || typeof target.animate !== 'function' || !(value > 0.5)) return false
+        if (target === glideBox) dropJsGlideForReserve()
         const start = Math.max(1, Math.round(value))
-        let lag = start
-        let elapsed = 0
-        const sample = 4
-        const maxDuration = 950
-        const times = []
-        const values = []
-        while (lag >= 0.6 && elapsed < maxDuration) {
-          const minRate = 1 - Math.pow(1 - STAGE_MIN_RATE, sample / 16.6667)
-          const rate = Math.min(1, Math.max(revealRate(lag, sample), minRate))
-          lag *= 1 - rate
-          elapsed += sample
-          if (elapsed >= maxDuration || lag < 0.6) break
-          times.push(elapsed)
-          values.push(Math.round(lag))
-        }
-        const duration = Math.max(sample, Math.min(maxDuration, Math.round(elapsed)))
-        let previous = 0
-        let lastValue = start
-        const stops = ['0 0%']
-        for (let index = 0; index < times.length; index += 1) {
-          if (values[index] === lastValue) continue
-          const percent = Math.min(100, (times[index] / duration) * 100)
-          if (percent > 0 && percent < 100) stops.push(`${previous.toFixed(6)} ${percent.toFixed(4)}%`)
-          lastValue = values[index]
-          previous = 1 - lastValue / start
-          if (percent > 0 && percent <= 100) stops.push(`${previous.toFixed(6)} ${percent.toFixed(4)}%`)
-        }
-        if (previous < 1) {
-          stops.push(`${previous.toFixed(6)} 100%`)
-          stops.push('1 100%')
-        } else {
-          stops.push('1 100%')
-        }
-        const easing = `linear(${stops.join(', ')})`
+        const duration = GLIDE_TRACK_MS
         let animation = null
         try {
           animation = target.animate(
             [{ transform: `translateY(${start}px)` }, { transform: 'translateY(0px)' }],
-            { duration, easing, fill: 'forwards' },
+            { duration, easing: GLIDE_EASE, fill: 'forwards' },
           )
         } catch { return false }
         reserveAnims.add(animation)
@@ -7389,6 +7702,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
 
       function applyGlide() {
         if (glideFlow === null) return
+        if (glideTrack !== null) return
         // Whole pixels only. A fractional translate puts the whole column on a
         // compositor layer at a half-pixel offset and the browser resamples the
         // text on it: that is the soft, shimmering type seen while the viewport
@@ -7431,6 +7745,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
 
       function resetGlide() {
         stopGlideFrame()
+        cancelGlideTrack()
         stopReserveTail()
         cancelReserveAnimations()
         reserveTarget = null
@@ -7499,11 +7814,54 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // a fractional translate. Only jumps the stage did not produce are
         // worth gliding.
         const now = performance.now()
-        if (now - stageWroteAt < GLIDE_OURS_MS) return
-        if (reserveWroteAt > 0 && now - reserveWroteAt < GLIDE_OURS_MS) return
         const delta = top - previous
+        // While a reserve track is moving the column, positive host-follow
+        // steps are that same growth arriving as a scroll write. They must not
+        // also enter the follower below: one distance, one compensation.
+        if (reserveAnims.size > 0) {
+          if (delta < -0.5 && reserveTrack !== null
+            && (reserveTarget === null || reserveTarget === glideBox)) {
+            const carried = reserveTrackLag(now - reserveTrack.startedAt)
+            const next = carried - delta
+            cancelReserveAnimations()
+            reserveWroteAt = now
+            if (next > 0.5) startRevealTrack(next)
+          }
+          return
+        }
         // A huge downward move is a jump or a restore, never the tail follow.
         if (delta > 320) { resetGlide(); return }
+        // Primary path: hand the follower to the compositor. It keeps the
+        // same critical-damped position curve, but no longer depends on the
+        // main thread getting a rAF during the host's post-send commits.
+        if (canGlideOnCompositor()) {
+          if (Math.abs(delta) <= 0.5) return
+          const carried = glideTrackLag(now)
+          const next = Math.max(-360, Math.min(360, carried + delta))
+          if (glideFrame !== 0) stopGlideFrame()
+          glideOffset = 0
+          glideVelocity = 0
+          cancelGlideTrack()
+          if (Math.abs(next) >= 1) startGlideTrack(next)
+          return
+        }
+        // A shrink (normally the composer giving its height back) happens
+        // while a row entrance is still carried on the column. Cancelling that
+        // track here used to snap the whole transcript up by the leftover lag
+        // and then let the clamp move it down again — the "bubble jumps up,
+        // then snaps down" visible a few hundred ms after a multi-line send.
+        // Fold the shrink into the same carried track instead: the scroll
+        // clamp moves the real layout down by -delta while the track becomes
+        // carried - delta, so the painted position is continuous.
+        if (delta < -0.5 && reserveTrack !== null
+          && (reserveTarget === null || reserveTarget === glideBox)) {
+          const carried = reserveTrackLag(now - reserveTrack.startedAt)
+          const next = carried - delta
+          cancelReserveAnimations()
+          reserveWroteAt = now
+          if (next > 0.5) startRevealTrack(next)
+          return
+        }
         // An upward move is a shrink: a clamp, the composer collapse, a fold
         // closing, or our own bridge re-pin. Snapping the offset to zero there
         // dropped every pixel of lag at once, so the content jumped down by the
@@ -8552,6 +8910,10 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       }
 
       const unsubscribeSession = transcriptSignal.subscribe(() => {
+        // The ghost and its marker belong to the transcript that went away;
+        // do not let the clone float over the incoming conversation for the
+        // rest of its lift.
+        if (sendCleanup !== null) sendCleanup()
         // The queue and the pin belong to the transcript that just went away.
         stage.queued.clear()
         stage.tail.clear()
@@ -8677,9 +9039,9 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           try { animation.cancel() } catch { /* settled */ }
           if (target !== null) target.style.removeProperty('height')
         }
-        // Abort any in-flight send: restores the editor and cancels the
-        // tracking frame. Nothing else is pinned, so there is no latch to
-        // release and no inline height to clear.
+        // Abort any in-flight send: cancels the ghost's lift and listeners,
+        // then releases the marker. Nothing else is pinned, so there is no
+        // latch to release and no inline height to clear.
         if (sendCleanup !== null) sendCleanup()
         rowMotion.dispose()
         stage.queued.clear()
@@ -8694,13 +9056,12 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         }
         delete document.documentElement.dataset.dsmSendHold
         document.querySelectorAll('[data-dsm-send-overlay]').forEach(node => node.remove())
+        document.querySelectorAll('[data-dsm-send-ghost]').forEach(node => node.removeAttribute('data-dsm-send-ghost'))
         // Dataset markers are DOM too: drop the per-button and per-card
         // bookkeeping this controller wrote so an uninstalled layer leaves
         // the host's elements exactly as it found them.
         document.querySelectorAll('[data-dsm-cta]').forEach(node => { delete node.dataset.dsmCta })
         document.querySelectorAll('[data-dsm-draft-scrolls]').forEach(node => node.removeAttribute('data-dsm-draft-scrolls'))
-        const editor = document.querySelector('[data-composer-card] [contenteditable="true"]')
-        if (editor !== null) editor.style.removeProperty('visibility')
       }
     }
 
@@ -9690,7 +10051,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.0 active (19 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.1 active (19 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only

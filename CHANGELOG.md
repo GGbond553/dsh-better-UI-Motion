@@ -3,6 +3,172 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.1] — 2026-12-24
+
+本版聚焦**输入完内容按 Enter 发送后的那一小段时间**：把发送时的文字幽灵拆成独立的
+可释放控制器，修掉发送瞬间真实编辑器失焦导致下一句输入丢失、宿主占位在幽灵下方透出、
+带附件发送时卡片少掉的高度未被占位接住这三个真实可见的问题，并把收缩曲线调匀，
+让宿主提交之后的 200ms 不再是“一两帧就结束”。仍是单文件 `client.js`、零运行时依赖、
+19 个控制器，`engines.dsh` 保持 `^0.3.0-rc.1 || ^0.4.0-alpha.1`。版本号已升到 1.3.1，
+**未上传、未发布、未打 tag**，等待进一步实机试用后再决定发版。
+
+### 发送瞬间：保留焦点与立即续写
+
+- **根因**：旧实现把真实 `contenteditable` 设为 `visibility:hidden`。浏览器会立刻把
+  聚焦元素失焦到 `body`，Enter 后约 170ms 打出的下一句既不进编辑框也看不见；同时宿主
+  的 `[data-composer-placeholder]` 是编辑器兄弟节点，草稿一清空就露在幽灵下面，出现
+  “旧草稿正在上移、占位文字却在下方透出”的重叠。
+- **修复**：真实编辑器**不再隐藏**。发送期间在卡片上挂 `data-dsm-send-ghost`：CSS
+  只把正文/光标设为透明（`color`、`-webkit-text-fill-color`、`caret-color`），并隐藏
+  宿主的 `[data-composer-placeholder]`；焦点、键盘、可访问性始终留在真实编辑器上。
+- **立即续写**：幽灵存续期间，卡片内第一次真正的输入（`keydown`、`beforeinput`、
+  `compositionstart`、`input`、`pointerdown`）会立刻回收幽灵并移除标记，新输入在同一个
+  任务立即可见；发送收缩与占位桥接继续运行，不被取消。只按住 Shift/Ctrl/Meta 等纯修饰
+  键不会误取消。幽灵结束或卸载时移除标记，占位自然恢复。
+
+### 发送时间线重构与衔接
+
+- **独立控制器**：从 270 行的 `fadeText` 中拆出 `createSendGhost(panel, cardRect,
+  editorRect, editorStyle)`，由它单独拥有克隆节点、上移/漂移动画、回收监听、标记与清理；
+  幽灵、发送桥接、文字增高、视口收尾各自只有一个释放出口。
+- **单槽与生命周期**：`pendingBridge !== null || sendCleanup !== null` 时不再接受第二条
+  幽灵；会话/转录切换先结束旧幽灵，再清占位与 pin；只有宿主接受手势（确认微任务里
+  `defaultPrevented` 为假）才开启活跃回合，被拒绝的发送不再留下 4 秒活跃窗口。
+- **调匀收缩曲线**：发送相关的幽灵上移、幽灵随卡片下移、草稿高度收缩与占位增长统一
+  改为 `cubic-bezier(0.33,0.7,0.25,1)`（200ms 时 16/33/50/100ms 约完成 18%/39%/59%/
+  86%）。旧 `0.22,1,0.36,1` 在第二帧已走完约 59%，实测只剩 1–3 个中间高度；新曲线在
+  同一次真实发送里量到 140→124.3→116.2→110.0→106.1→103.7→…→100 的连续卡片收缩。
+- **按整张卡片计算落差**：解除 pin 的同一干净布局里同时量草稿滚动区与整张卡片的自然
+  高度；占位和幽灵位移使用**总卡片落差**（`max(草稿区落差, 发送前卡片高 − 自然卡片高)`），
+  不再只补草稿区。提交时先移除附件条等非草稿行，卡片掉的 72px 也由占位接住；占位从
+  已预留高度继续长而不是先归零，幽灵随之贴住卡片上沿；关闭/保持位置的瞬时几何路径同样
+  按整卡落差结算。
+
+### 研究对照（子代理调研，仅作设计参考）
+
+- 通过 3 个并行子代理分别调研 [Kun Agent](https://github.com/KunAgent/Kun)（commit
+  `8f3df8b2646ed9f0585959c3f842cf3eb1fabbc0`，源码静态核对 + 本地 0.4.11 归属）与
+  [Open WebUI](https://github.com/open-webui/open-webui)（tag `v0.14.3`，commit
+  `dd63cdd5ee1124ca10ac73bdea8fae7744dc5be5`），并另派发送审计子代理独立复核本项目。
+  报告留在本地 `.dsh-temp/refactor-1.3.1/research/`（不发布）。
+- **可迁移的原则**：Kun 在发送时同步清空并乐观追加用户行、把焦点留在输入区、离散发送
+  在绘制前决定底部跟随；Open WebUI 在派发后立刻 `focus({preventScroll:true})` 回到输入框、
+  用克制的短缓动而不把整列消息做成飞入动画。对应到本插件：**不要为了做幽灵文字而夺走
+  输入焦点，也不要用占位/透明度把下一句输入藏起来；动作更快、更短、更连续，把“立即
+  可续写”放在“看起来在动”之前**。未引入两个项目的运行时、框架或依赖，也没有照搬
+  逐词 span、整列重挂或滚动循环。
+- **审计结论**：独立代理用独立 Edge 复现了失焦与吞字，并给出整卡落差不足的真实附件
+  数据（卡片 116→188px、草稿区保持 52px）；以上修复点均已落地并由主代理在隔离真实
+  DSH `0.4.0-alpha.1` 上用真实鼠标/键盘事件逐帧复核。
+
+### 验证
+
+- 静态全集：`smoke-apply`（19 个控制器）、`motion-hygiene`（新增幽灵控制器、标记、
+  CSS 透明/占位规则、回收事件与单槽断言）、`send-view`（新增不隐藏编辑器、标记、
+  首输入回收、修饰键不误取消与占位保持断言）、`row-stage`、`motion-physics`、
+  `session-switch`、`settings-render`、`version-audit` 全部通过。
+- 真实隔离 DSH Web `0.4.0-alpha.1`（Edge，回环 mock）：
+  - 普通多行发送：幽灵 280ms 完整播放，卡片出现 140→124.3→116.2→110.0→106.1→103.7→
+    102.2→101.2→100.6→100.2→100.0 的连续帧；`data-dsm-send-ghost` 存续期间占位为
+    `visibility:hidden`，幽灵结束后恢复；全程编辑器计算可见性为 `visible`。
+  - 发送后约 170ms 立刻输入下一句：`activeElement` 始终是真实编辑框（不再掉到 `body`），
+    第一个输入事件即回收幽灵，卡片随后稳定到 100px/36px，新文本完整保留；对比关闭总开关
+    的同一路径行为一致。
+  - 带附件发送：附件加大卡片到 188px、草稿区 52px；发送期间 `卡片高 + 占位高` 保持
+    约 188px（116+72 → 106.4+81.5 → 100+88），行落下并结算后无残留占位。
+  - 0.4.0-alpha.1 页错误/控制台错误为 0。`0.3.0-rc.4` 沿用同一宿主 DOM 契约，未单独
+    启动重新跑本轮，发布前建议在两版再各手动试一次。
+
+### 长上下文发送专项（用户录屏复核后追加）
+
+- **录屏取证**：`2026-12-24 19-52-44.mp4`（1920×1080 @60fps，隔离 rc4 调试页，77+ 轮夹具）。第一笔
+  单行「你好」发送：f164（2.733s）幽灵还在卡片内，f174 前后已裁出，直到 f176（2.933s）用户
+  气泡才第一次出现；2.767–2.917s 屏幕内容静默约 150ms（仅光标/发送 spinner 之类小面积变化）。
+  两行发送因为同时有 200ms 收缩动画，视觉上把宿主提交空窗遮住，所以主观更顺；一行没有可
+  收缩的高度，三行以上又叠加了更大范围的高度布局，于是两端的掉帧更明显。
+- **根因 1：自动懒层在发送瞬间把滚动高度砸塌**。长会话在发送时给 `<html>` 挂
+  `data-dsm-lazy-live='on'`，旧 CSS 让所有未 staged 行立刻用 `contain-intrinsic-size:auto 140px`；
+  真实 317 行夹具 `scrollHeight` 从 **258,257px → 62,160px**，`scrollTop` 从 257,636 被迫
+  重钉到约 61,539，触发整段重排/锚点修正。修复：`seedLazyIntrinsicSizes()` 在开属性前批量
+  量真实行高并写 `contain-intrinsic-size: auto <实测高>`，关闭/切会话/卸载时清理；批量读在写前、
+  同一布局一次。手工验证：预写实际高度后切换属性，`scrollHeight` 保持 **258,257px**；不预写
+  则塌到 **62,160px**。
+- **根因 2：新行高度被读成 140px**。自动懒层开启后，发送后新插入的行在进入舞台测量前也
+  被 `content-visibility:auto` 跳过，`getBoundingClientRect/scrollHeight` 返回 140px 占位，
+  导致 `stage.begin user 140px`（真实一行 76、二行 98、三行 120/140），既拖长 660ms 校准动画
+  又多做掩码/高度写入。修复：自动懒层只作用于**预先量过并带 `data-dsm-lazy-size` 的行**，
+  新落下的尾部行保持真实布局，stage 读到真实高度；显式「对话行懒渲染」开关语义不变。
+- **根因 3：长会话里对用户/过程/上下文行逐帧写布局**。`max-height`/`margin-top`/mask 的旧
+  舞台动画每帧改变 column 高度，驱动宿主 `ResizeObserver → reading.onResize → followTail`
+  及滚动读取；CPU profile 中宿主 `scrollMetrics` 与 `get clientHeight` 单次强制布局合计
+  超过 200ms，`UpdateLayoutTree` 在发送窗口累计约 190ms。修复（长会话快路径）：当自动懒层
+  活跃时，非 `assistant-step` 行不再走旧高度舞台，直接按自然高度出现，只保留合成器
+  `translateX(6px)→0` 的 220ms 归位；通用包装节点（如瞬态 `userRow`、`running` 行）也不
+  再被当作卡片做高度动画。只有流式回答行继续走 Reserve & Lag 合成器轨道。
+- **根因 4：幽灵的视觉寿命比宿主提交窗短**。旧 280ms ease-out 曲线约 130ms 就把克隆裁出
+  卡片，之后约 150ms 只有空输入框和宿主提交任务。修复：`GHOST_LIFT_MS=380`，克隆上移单独
+  使用 `cubic-bezier(0.42,0,1,1)`（100/200/300ms 约 11%/39%/79%），幽灵跟随/卡片收缩仍用
+  `cubic-bezier(0.33,0.7,0.25,1)`；380ms 内克隆在宿主提交窗稳定可见（一行约 300ms 被顶边
+  裁出，多行略晚），和气泡出现/卡片收缩交叠接力。自动
+  懒层的预量也移到 keydown 任务内、幽灵 overlay 创建之前，避免把新 fixed 层一起算进首次
+  强排；发送被宿主取消时恢复懒层。
+- **验证**：
+  - 静态全集通过；新增 `motion-hygiene` 断言锁定「先量后开、仅预量行进入自动懒层、长会话快
+    路径、380ms ease-in 幽灵时钟」。
+  - 干净 77 轮 / 317 行 / 258,257px 夹具（1269×621，真实 rc4 + 默认回环 mock），每次发送
+    前恢复夹具；CPU profile、Chrome trace、rAF 间隙、DPR/几何快照与 CDP 逐帧 screencast
+    均留存本地 `.dsh-temp/refactor-1.3.1/`。
+  - **合成器可见帧**：1/2/3 行发送的幽灵/气泡/后续内容连续约每 14–20ms 更新；1 行发送后
+    约 110ms 气泡已出现（旧录屏同路径约 233ms），幽灵持续可见到约 300ms 再交给气泡；
+    2 行约 80–95ms 气泡出现；3 行约 75–90ms 气泡出现。正文内容变化最大间隔：一行约 100ms
+    （发生在气泡出现后、等待首个 token，不是发送幽灵空窗；旧录屏发送空窗约 150ms）、
+    两行约 50–65ms、三行约 50–67ms（均为流式阶段）。
+  - **主线程 rAF 诚实口径**：同一夹具发送后 1.5s 窗内，rAF 回调统计仍有约 11–26 个掉帧量级，
+    主要来自宿主自身的多次 React 提交（单次 20–36ms JS，叠加样式/强制布局）；关闭插件全部
+    动效且保留懒层的宿主地板仍有 9–16 个掉帧量级，且无插件时流式阶段整体更慢。因此插件侧
+    消除的是自己新增的布局/测量/长任务，并用 380ms 合成器幽灵覆盖宿主提交窗；不把宿主
+    React 提交的固有停顿冒充成纯插件问题，也不宣称零掉帧。
+
+### 260Hz 复核：单通道流式跟随（第二份用户录屏）
+
+用户 `2026-12-24 21-28-45.mp4`（120fps）与 240Hz 实测显示，仅靠加长幽灵不能消除跳帧。本轮
+把发送后的列位移收敛为**一条合成器轨道**：
+
+- **根因：宿主回声与规范行不是同一份几何**。宿主先插入 `[data-submission-echo]` 用户气泡，
+  约 150ms 后替换为 `.flowItem[data-chat-flow-kind=user]`；旧实现把它当普通行跳过，气泡直接
+  出现在结果位置。另有 composer 收缩产生的 scrollTop 负增量（3 行实测 −20、−15px），旧
+  跟随在 offset 为 0 时 `resetGlide()`，直接取消了进行中的 reserve 轨道，出现“气泡先下坠
+  40px 再被弹回”的跳变。
+- **回声预补偿**：插入 `[data-submission-echo]` 的同一 MutationObserver 回调内，用
+  `startEntranceReveal(height + gap)` 提前在列 `transform` 上占住即将到来的 scrollTop 增长
+  （1 行 80px，3 行 124px），随后 320ms `cubic-bezier(0.37,0,0.63,1)` 释放；规范用户行到达时
+  不再叠加第二个入口。
+- **正增量只走 Reserve**：Reserve 轨道存在时，scroll 事件里的正增量一律不再进入 JS follower
+  （`if (reserveAnims.size > 0) return`）；Reserve 起点先 `dropJsGlideForReserve()` 清掉可能
+  在宿主 scroll 事件先到时写入的 `style.translate`，防止 `translate` + `transform` 双向叠加。
+  `startReserveEntrance` 现在记录 `reserveWroteAt`，并把线段内负增量折算为 `carried − delta`
+  重新起轨；composer 收缩不再取消并丢失轨道。
+- **曲线改为可合成的标准 cubic-bezier**：Reserve/Glide 不再用采样的 `linear()` 关键帧；
+  进入 320ms `cubic-bezier(0.37,0,0.63,1)`，流式增长/跟随 380ms `cubic-bezier(0.22,0.61,0.36,1)`。
+  小行只做 `translateX(6px)→0` 的规整；删除 Reserve/JS 双跟随、Reserve 取消时的瞬跳。
+- **多行桥接**：长会话里未进入 stage 的用户行到齐后，bridge 立即提前结算（force），不等
+  composer collapse 结束才拆 spacer；否则 200ms 后拆掉 40px spacer 会拖整段内容一起下坠。
+- **测试**：新增/更新 `motion-hygiene` 的 cubic-bezier、Reserve 单通道与回声预补偿断言；
+  1/3 行 / 317 行夹具上的 Chrome trace、rAF 间隙、DOM 几何、cdp screencast 数据保存在
+  `.dsh-temp/refactor-1.3.2/diagnostics/`。仍需如实说明：宿主 React 提交/布局本身会阻塞
+  主线程（干净夹具实测仍有 100ms 级 rAF 空洞）；本轮消除的是插件自己制造的二次补偿、
+  reset 取消与双向叠加，不宣称宿主提交归零。
+
+### 版本号与发布状态
+
+- `package.json` / `client.js` 两行模块日志 / `README.md` 与 `README.en.md` 安装地址与
+  控制台示例 / `CHANGELOG.md` 顶层条目 / `assets/social-preview.png` tEXt 标记均对齐
+  `1.3.1`；`version-audit` 通过。
+- **未执行 `git push`、未创建 tag、未创建 GitHub Release、未上传 npm/市场**；`Video/`
+  与 `.dsh-temp/` 仍在忽略区。后续若要发布，请先确认 1.3.1 的 GitHub Release 已创建
+  （README 的下载地址指向 `releases/download/v1.3.1/dsh-better-ui-motion-1.3.1.tgz`），
+  再上传对应 tarball。
+
 ## [1.3.0] — 2026-12-24
 
 本版是一次**全量动画审计与逐帧性能修复**：在隔离真实 DSH Web 的 `0.3.0-rc.4` 与 `0.4.0-alpha.1` 上，对 19 个控制器、行生长、流式跟随、发送时间线、折叠、浮层、模型切换、设置页与生命周期逐项做真实浏览器、逐帧截图、rAF / CDP trace 或定点浏览器探针验证，再用独立子代理复测。仍是单文件 `client.js`、零运行时依赖、19 个控制器，`engines.dsh` 为 `^0.3.0-rc.1 || ^0.4.0-alpha.1`，同时支持 0.3.x 与 0.4.x。

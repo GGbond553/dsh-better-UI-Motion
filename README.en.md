@@ -176,15 +176,32 @@ Process groups, tool cards, reasoning cards, context-injection rows and the whol
 
 ### 3. Sending is one timeline, not three animations
 
-1. **Text lift (280ms):** the draft is cloned and slides up out of the card on
-   `cubic-bezier(0.22,1,0.36,1)`. The clone follows the card's top edge with a second animation on
-   the same curve instead of reading two rectangles per frame.
+1. **Text lift (380ms):** the draft is cloned into a disposable `createSendGhost` controller and
+   slides up out of the card on `cubic-bezier(0.42,0,1,1)` (ease-in: about 11% / 39% / 79% at
+   100 / 200 / 300ms; a one-line clone clips out around 300ms, taller drafts a little later).
+   After Enter the host performs several consecutive React commits; measured
+   stalls span 100–350ms. The old 280ms fast-out curve clipped the clone out of the card by
+   ~130ms, leaving a frozen composer until the bubble arrived. 380ms keeps the clone visibly in
+   motion through that window and hands off to the bubble/collapse. As the card shrinks, the clone
+   follows the card's top edge on `cubic-bezier(0.33,0.7,0.25,1)` instead of reading two rectangles
+   per frame.
+   The real editor is **never hidden with `visibility:hidden`** — that blurred the focused
+   `contenteditable` to `body` and silently dropped anything typed right after Enter. Instead the
+   card carries `data-dsm-send-ghost`, which makes only the draft glyphs and caret transparent and
+   hides the host's `[data-composer-placeholder]`; focus, keyboard input and accessibility stay on
+   the real editor. The first real input while the ghost is live (`keydown`, `beforeinput`,
+   `compositionstart`, `input` or a pointer down inside the card) reclaims it immediately: the
+   overlay and marker go away in the same task and the newly typed text is visible at once, while
+   the collapse and reservation continue. A bare modifier key does not cancel the lift.
 2. **Pin the card:** the input area is pinned at its pre-send height before commit, so the commit
    frame is never painted smaller.
 3. **Wait for the draft to clear:** the host may clear the editor asynchronously. The plugin waits
    for the draft to actually become empty (800ms cap) before collapsing — this is the fix for the
    "input snaps" bug.
-4. **One collapse (200ms), started after the commit is laid out.** The commit frame re-lays out the
+4. **One collapse (200ms), started after the commit is laid out.** The curve moved from the
+   nearly-instant old `0.22,1,0.36,1` to the more evenly distributed `0.33,0.7,0.25,1`
+   (about 18% / 39% / 59% / 86% at 16 / 33 / 50 / 100ms), so the host's post-commit stall no
+   longer leaves the 200ms motion as a one-or-two-frame snap. The commit frame re-lays out the
    whole transcript (and on the first send of a session mounts the entire views subtree); a 200ms
    animation started inside it only gets two or three frames rendered. The pin holds the pre-send
    height, so waiting two frames is invisible.
@@ -194,6 +211,11 @@ Process groups, tool cards, reasoning cards, context-injection rows and the whol
    height constant for the whole animation, so that entire host chain — property recalc, transcript
    re-measure, scroll re-landing — stays quiet. The spacer moves out to the seat's parent in one step
    when the collapse settles, so the host pays exactly once.
+   The reserved height is now the **whole card's** drop, measured in the same unpinned layout as
+   the natural port height — not just the draft port's slice. When a commit removes non-draft rows
+   such as an attachment strip (72px without resizing the port), the spacer continues from the
+   height it already reserved and grows to the full card drop; the ghost wrapper follows the same
+   total drop so the clone stays glued to the card's moving top edge.
 6. **The send ends at the tail, and the send guarantees it.** When the reader was parked at the
    floor, the settlement puts the viewport on the floor *at that moment* (re-read every frame) on
    the same 420ms curve as the back-to-bottom button, so the new bubble is always fully visible.
@@ -208,7 +230,35 @@ Process groups, tool cards, reasoning cards, context-injection rows and the whol
    and cancellation/dispose cancels the ghost. With motion or reduced-motion off, ordinary sends
    leave the instant collapse/follow to the host; **Stay where I am** remains a position policy
    with geometry only, paying its spacer back in the same commit the unstaged row lands. Queued
-   and steered sends during a live turn are left to the host.
+   and steered sends during a live turn are left to the host. Only a send the host accepts opens
+   the live window; switching sessions ends the old ghost immediately, and a second gesture can
+   never replace the active ghost's cleanup slot.
+
+**Long-context send hardening (1.3.1):**
+
+- **Size first, then go lazy.** Long transcripts (48+ direct flow children) enable
+  `data-dsm-lazy-live` only while a send/turn is live. The old rule switched every row to the
+  140px placeholder at once: on a 317-row fixture `scrollHeight` collapsed from 258,257px to about
+  62,160px and the host had to reflow/re-pin the viewport. The controller now reads each row's real
+  height in one batch, writes `contain-intrinsic-size: auto <measured>` inline, and only then turns
+  on `content-visibility:auto`; scrollHeight stays unchanged. Only those pre-sized rows
+  (`[data-dsm-lazy-size]`) join the live layer; tail rows that land after the send keep their real
+  layout, so stage measurement no longer reads a new row as 140px. Closing the layer, switching
+  sessions and unloading restore the inline values. In the real 317-row fixture scrollHeight stayed
+  258,257px across the toggle (it dropped to 62,160px without the seeding).
+- **Long-context send fast path.** While the auto lazy layer is active, user-echo, context and
+  process rows no longer animate `max-height`, margins and fade masks every frame; they land at
+  natural height with the compositor-only 6px X settle. Only the streaming answer row keeps the
+  Reserve & Lag compositor `linear()` track. This removes the per-frame column relayout and host
+  `ResizeObserver → followTail` chain during the send window.
+- **Measured honestly.** Isolated real rc4 Web, clean 77-turn / 317-row fixture, 1269×621. In
+  frame-by-frame CDP screencast, ghost text, bubble and following content changed about every
+  14–20ms for 1/2/3-line sends; on a 1-line send the bubble was present ~110ms after Enter vs
+  ~233ms in the user's recording of the old build, where the screen sat unchanged for ~150ms.
+  The host's own React commits still cost 20–36ms of JS + style + forced layout each (with every
+  plugin animation switched off, the host floor still drops on the order of 9–16 frames), so the
+  plugin's goal is to remove its own extra layout/long tasks and cover the host commit window with
+  compositor motion — not to claim a zero-drop 60fps host.
 
 ### 4. A composer that responds
 
@@ -341,8 +391,8 @@ cannot get a hint out of thin air.
 | Send → scroll to the floor | 420ms | easeInOutCubic (the back-to-bottom curve) |
 | Row horizontal settle | 220ms | `cubic-bezier(0.22,1,0.36,1)` |
 | Disclosure open / close | 340 / 260ms | same, WAAPI |
-| Draft text lift | 280ms | same |
-| Composer collapse | 200ms | same (starts after the commit is laid out) |
+| Draft text lift | 380ms | `cubic-bezier(0.42,0,1,1)` (ease-in, independent compositor clock covering the host commit window) |
+| Ghost drift / composer collapse | 200ms | `cubic-bezier(0.33,0.7,0.25,1)` (more evenly spread than the old near-instant start); shares one timeline with the spacer |
 | Composer typing growth | 200ms | same (grow only) |
 | Control colour / scale release | 130 / 430ms | `ease-soft` / real damped `tap` spring (`linear()`, cubic fallback) |
 | Menu / dialog / tooltip enter | 200 / 260 / 120ms | `ease-out` |
@@ -454,7 +504,7 @@ Animation is easy; not jittering, not stuttering and not fighting the user is th
 Open **Plugins → Add plugin** and paste this line into "Package name or address":
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.0/dsh-better-ui-motion-1.3.0.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.1/dsh-better-ui-motion-1.3.1.tgz
 ```
 
 That downloads the roughly 1.2 MB prebuilt package instead of cloning the repository. Pasting the repository
@@ -464,8 +514,8 @@ repository, icons and docs included, and is noticeably slower.
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.3.0 module evaluated
-[dsh-better-ui-motion] v1.3.0 active (19 controllers)
+[dsh-better-ui-motion] v1.3.1 module evaluated
+[dsh-better-ui-motion] v1.3.1 active (19 controllers)
 ```
 
 ### 2. Plugin market
@@ -480,14 +530,14 @@ Search for `dsh-better-UI&Motion` or `dsh-better-ui-motion` in the DeepSeek Harn
 ### 3. Command line (cmd / PowerShell only)
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.0/dsh-better-ui-motion-1.3.0.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.1/dsh-better-ui-motion-1.3.1.tgz
 ```
 
 Git Bash and other MSYS shells do not resolve an extensionless `dsh` through `PATHEXT`, so they need
 the extension:
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.0/dsh-better-ui-motion-1.3.0.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.1/dsh-better-ui-motion-1.3.1.tgz
 ```
 
 The four ways this looks broken when it is not:
@@ -600,14 +650,14 @@ Every question you send — the bubble the host tags with `data-message-bubble` 
 
 ## Performance
 
-- **Long-context send/streaming optimization (1.3.0):** on long transcripts (measured on 76 turns / 313 rows / ~243k px of scroll content), a live send/turn automatically applies `content-visibility:auto` to **offscreen historical rows** (staged rows excluded; short chats and normal history browsing stay untouched). The assistant row that is actively streaming takes its natural layout **once** and reveals through Reserve & Lag: ResizeObserver supplies height deltas only, and both the 320ms cosine entrance and the calibrated 660ms growth become **one compositor `linear()` translate track** — no per-frame `max-height`/`margin-top` writes, no 80ms `scrollHeight` polling and no per-frame host ResizeObserver/ScrollFollow relayout. Once the answer row covers the viewport, the reveal translate moves from the whole `.column` onto **that row only** (a ~3k px layer instead of the 200k px column), so offscreen rows drop out of its intersection/paint path; a temporary `will-change: transform` is removed with the animation. Other rows, history sends, motion-off and reduced-motion keep the legacy clamp path; without WAAPI/`linear()` the existing rAF reveal remains as fallback.
+- **Long-context send/streaming optimization:** on long transcripts (measured on 76 turns / 313 rows / ~243k px of scroll content), a live send/turn automatically applies `content-visibility:auto` to **offscreen historical rows** (staged rows excluded; short chats and normal history browsing stay untouched). The assistant row that is actively streaming takes its natural layout **once** and reveals through Reserve & Lag: ResizeObserver supplies height deltas only, and both the 320ms cosine entrance and the calibrated 660ms growth become **one compositor `linear()` translate track** — no per-frame `max-height`/`margin-top` writes, no 80ms `scrollHeight` polling and no per-frame host ResizeObserver/ScrollFollow relayout. Once the answer row covers the viewport, the reveal translate moves from the whole `.column` onto **that row only** (a ~3k px layer instead of the 200k px column), so offscreen rows drop out of its intersection/paint path; a temporary `will-change: transform` is removed with the animation. Other rows, history sends, motion-off and reduced-motion keep the legacy clamp path; without WAAPI/`linear()` the existing rAF reveal remains as fallback.
 - The persistent root flow observer is `childList`-only; a temporary `characterData` observer exists only while a legacy clamped row is growing, and Reserve rows are driven solely by ResizeObserver, so streaming tokens no longer trigger document-wide observation callbacks.
 - **Measured in isolated real DSH Web 0.3.0-rc.4** (1440×900, headless Edge uncapped with `--disable-frame-rate-limit --disable-gpu-vsync`, no trace/profile overhead; 76-turn fixture, 243,344px scroll height):
-  - Previous 1.3.0 baseline (43 turns / 178 rows / 138k px): streaming **26.8fps**, whole post-send **37.1fps**.
+  - Previous baseline (43 turns / 178 rows / 138k px): streaming **26.8fps**, whole post-send **37.1fps**.
   - Final optimized build (313 rows / 243k px — a larger transcript than the baseline): streaming **328.6fps average**, frame gaps **p50 1.2ms / p95 15.7ms / p99 17.1ms**; 133 of 652 frames exceeded 3.33ms, 13 exceeded 16.7ms, max 115.6ms; the 300–1000ms window averaged **283.8fps**; first-token wait 112fps and the host commit window about 38fps.
   - **Host-floor control** (all plugin motion off plus the same lazy offscreen rows, 289 rows): streaming still averages **424.5fps**, with 126 of 844 frames over 3.33ms and a ~95ms host long task. Even with zero plugin animation the host itself stalls 15–100ms on send commit, first token and per-chunk Markdown commits. Thus **“steady streaming ≥300fps average” is reached, while “zero dropped frames at every instant including host commits” is not achievable by the plugin alone**. The panel is 240/259Hz; 300fps is an uncapped render-loop capability metric, not a presentable refresh rate.
   - Backend independence: the long 145-chunk / 3459-character reply (~2.77s) completed in the local mock; **143 WebSocket data frames arrived during frontend rAF gaps >50ms** — the backend process and network were not blocked by frontend animation. Frontend stalls are browser main-thread/render work, not serialized backend requests.
-- **1.3.0 real-Web measurements (isolated DSH Web 0.3.0-rc.4):** CDP screencast during the
+- **Real-Web measurements (isolated DSH Web 0.3.0-rc.4):** CDP screencast during the
   default send runs at about **59.8 fps** with a max painted-frame gap of about **33 ms**. rAF
   sampling and a Chrome trace still show host-side stalls of about **80–130 ms** in the send
   commit, at the same magnitude with **all plugin motion off**; they are the host/software-render
@@ -763,7 +813,7 @@ mid-animation clears the inline heights, masks and rims it owned, and the app re
 Check in order: ① the OS "reduce motion" setting (the plugin degrades to the static look);
 ② the master or per-surface switch; ③ a host upgrade that moved an anchor (the UI works, nothing
 moves — please open an issue with your DSH version); ④ another bundle replaced the plugin
-(the console should say `[dsh-better-ui-motion] v1.3.0 active (19 controllers)`; no line means it
+(the console should say `[dsh-better-ui-motion] v1.3.1 active (19 controllers)`; no line means it
 is not loaded).
 
 **The glass looks blurry on Windows?**
@@ -798,9 +848,9 @@ sits alongside them:
 | `scripts/session-switch.cjs` | A session switch starts its entrance **inside the committing callback**, and never replays |
 | `scripts/settings-render.cjs` | No checkboxes; 8 switches and 4 sliders, group headings and a `0fr/1fr` panel; out-of-range / off-step values clamped and snapped; dependent controls disabled; restore defaults; unmount flush; cross-window `storage` sync |
 | `scripts/row-stage.cjs` | An empty row stays at 0px; once filled it grows `0,1,2,4,…,38` monotonically to its content height |
-| `scripts/send-view.cjs` | The instant jump is refused and eased instead; `keep` does not move; a send always ends on the floor; an IME Enter during composition, legacy 229 or the `compositionend` tail never plays the send ghost, while a real Enter after the tail still does |
+| `scripts/send-view.cjs` | The instant jump is refused and eased instead; `keep` does not move; a send always ends on the floor; an IME Enter during composition, legacy 229 or the `compositionend` tail never plays the send ghost, while a real Enter after the tail still does; the real editor is never hidden (focus stays), the card carries the ghost marker, the first input/composition/pointer reclaims the ghost without disturbing the reservation, and a bare modifier does not cancel it |
 | `scripts/motion-physics.cjs` | Closed-form spring rest/overshoot/undershoot/timing, and the critically damped follower's zero initial velocity, no overshoot and velocity continuity across stacked steps (pure math, not a browser performance measurement) |
-| `scripts/motion-hygiene.cjs` | Diagnostics disabled by default leave no storage writes or timers; composer glass pins its layers against stylesheet injection order, the IME guard covers flags, legacy keyCode, the closing tail and stale focusout; source-level gating and measurement-order invariants, tail-only disclosure pin lifetime/capture gesture/keyboard release, and live-state reversal handoff (not a browser substitute) |
+| `scripts/motion-hygiene.cjs` | Diagnostics disabled by default leave no storage writes or timers; composer glass pins its layers against stylesheet injection order, the IME guard covers flags, legacy keyCode, the closing tail and stale focusout; source-level gating and measurement-order invariants, tail-only disclosure pin lifetime/capture gesture/keyboard release, live-state reversal handoff, long-live lazy size-first/only-preseeded-rows/fast-path/380ms ghost clock (not a browser substitute) |
 | `scripts/version-audit.cjs` | Version audit: every plugin version token in public text files must equal `package.json`; the two `client.js` boot lines, both README install URLs and console samples, and the newest CHANGELOG entry must all name the current version; old numbers are allowed only in CHANGELOG history |
 
 The numbers in this document came from measuring the real app frame by frame (a 60fps screen
@@ -842,7 +892,7 @@ files); `index.js` is an empty Host half. The stylesheet lives in `§0`; control
 
 After a change, the safest check is a real DSH with a **full quit and restart**. When the plugin is
 installed with `link:` a window reload also re-reads `client.js` from disk (the
-`v1.3.0 module evaluated` line appears again in the console); a copy installed from GitHub or the
+`v1.3.1 module evaluated` line appears again in the console); a copy installed from GitHub or the
 market has to be reinstalled to change version.
 
 ---

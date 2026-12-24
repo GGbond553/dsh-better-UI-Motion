@@ -110,7 +110,14 @@ class FakeElement {
   append (child) { this.children.push(child); child.parentElement = this }
   appendChild (child) { this.children.push(child); child.parentElement = this; return child }
   insertBefore (child) { this.children.push(child); child.parentElement = this; return child }
-  remove () {}
+  remove () {
+    const parent = this.parentElement
+    if (parent !== null && Array.isArray(parent.children)) {
+      const index = parent.children.indexOf(this)
+      if (index >= 0) parent.children.splice(index, 1)
+    }
+    this.parentElement = null
+  }
   addEventListener () {}
   removeEventListener () {}
   cloneNode () { return new FakeElement(this.tagName) }
@@ -270,6 +277,7 @@ const FLOOR = 2400 - 640
 const hasShim = () => Object.prototype.hasOwnProperty.call(scroller, 'scrollTop')
 const spacerCount = () => seat.children.filter(node => node.hasAttribute('data-dsm-send-spacer')).length
 const overlayCount = () => body.children.filter(node => node.hasAttribute('data-dsm-send-overlay')).length
+const ghostActive = () => panel.getAttribute('data-dsm-send-ghost') !== null
 
 /** The flow observer the send controller binds, so rows can be delivered. */
 const flowObserver = observers.find(observer => observer.target === documentElement
@@ -330,6 +338,11 @@ function dispatchFocusOut () {
 
 /** Enter in the composer: the gesture the send controller hooks. */
 async function send () {
+  // The fake WAAPI never fires `finish`; retire any previous ghost the way a
+  // real user's next input does before starting the next send.
+  if (ghostActive()) {
+    for (const handler of listeners.get('beforeinput') ?? []) handler({ type: 'beforeinput', target: editor })
+  }
   editor.textContent = 'hello'
   pressKey({})
   // The host empties the draft in the same commit.
@@ -399,7 +412,8 @@ async function main () {
   documentElement.dataset.dsmSendScroll = 'smooth'
   await send()
   assert.strictEqual(hasShim(), true, 'the send claims the scroll property')
-  assert.strictEqual(editor.style.visibility, 'hidden', 'and the send ghost is playing')
+  assert.strictEqual(ghostActive(), true, 'and the send ghost is playing')
+  assert.notStrictEqual(editor.style.visibility, 'hidden', 'the real editor stays focusable for fast follow-up typing')
   assert.strictEqual(spacerCount(), 1, 'and the collapse reservation went in')
 
   // The host's follow, verbatim.
@@ -464,12 +478,41 @@ async function main () {
 
   /* --- 4. the IME tail expires; a later real Enter still animates ------- */
 
-  const overlaysBefore = overlayCount()
+  if (ghostActive()) {
+    for (const handler of listeners.get('beforeinput') ?? []) handler({ type: 'beforeinput', target: editor })
+  }
   editor.textContent = 'name'
   pressKey({ isComposing: false, keyCode: 13, which: 13 })
   await sleep(0)
-  assert.strictEqual(overlayCount(), overlaysBefore + 1, 'a real Enter after the IME window still plays the send ghost')
-  assert.strictEqual(editor.style.visibility, 'hidden', 'and hides the live editor while the ghost plays')
+  assert.strictEqual(overlayCount(), 1, 'a real Enter after the IME window plays exactly one send ghost')
+  assert.strictEqual(ghostActive(), true, 'and marks the live editor while the ghost plays')
+  assert.strictEqual(editor.style.visibility, undefined, 'without removing the live editor from keyboard focus')
+  const spacersWhileGhost = spacerCount()
+  assert.ok(spacersWhileGhost >= 1, 'the collapse reservation is in the seat with the ghost')
+
+  /* --- 5. typing reclaims the ghost without disturbing the collapse ---- */
+
+  const reclaim = (type, init = {}) => {
+    const event = { type, target: editor, key: undefined, ...init }
+    for (const handler of listeners.get(type) ?? []) handler(event)
+  }
+  reclaim('keydown', { key: 'Shift', shiftKey: true })
+  assert.strictEqual(ghostActive(), true, 'a bare modifier does not cancel the lift')
+  reclaim('beforeinput', { inputType: 'insertText', data: 'n' })
+  assert.strictEqual(ghostActive(), false, 'the first typed character reclaims the field')
+  assert.strictEqual(overlayCount(), 0, 'the ghost clone is removed in the same task')
+  assert.strictEqual(editor.style.visibility, undefined, 'the real editor was never hidden')
+  assert.strictEqual(spacerCount(), spacersWhileGhost, 'the collapse reservation keeps running under the new draft')
+
+  // The visible placeholder is hidden by CSS only while the ghost marker is
+  // present; the marker is gone above, so a second send can mark it again.
+  editor.textContent = 'second'
+  for (const handler of listeners.get('beforeinput') ?? []) handler({ type: 'beforeinput', target: editor })
+  pressKey({})
+  await sleep(0)
+  assert.strictEqual(ghostActive(), true, 'a second send arms its own ghost')
+  reclaim('keydown', { key: 'Escape' })
+  assert.strictEqual(ghostActive(), false, 'Escape also hands the editor back immediately')
 
   /* --- teardown -------------------------------------------------------- */
 
