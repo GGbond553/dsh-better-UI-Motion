@@ -7,8 +7,9 @@
 
 本版继续打磨**多行草稿发送**的衔接：单行发送已经稳定，本轮集中处理草稿区收高
 （composer collapse）时与 transcript 之间的位移接续、bridge spacer 和 Reserve
-轨道的释放顺序。版本号升到 **1.3.2**，仍未 commit、未 push、未 tag、未 Release、
-未上传 npm/市场；等实机试用后再决定发布。
+轨道的释放顺序。版本号升到 **1.3.2**：已提交 commit `7ec3b5c`、推送 `main`、打
+tag `v1.3.2` 并发布 GitHub Release（含 `dsh-better-ui-motion-1.3.2.tgz` 与
+`dsh-better-ui-motion.tgz` 资产）；未上传 npm/市场。
 
 ### 多行输入发送专项
 
