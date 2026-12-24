@@ -6,7 +6,7 @@
   "license": "MIT",
   "author": "GGbond553",
   "engines": {
-    "dsh": "^0.3.0-rc.1"
+    "dsh": "^0.3.0-rc.1 || ^0.4.0-alpha.1"
   },
   "homepage": "https://github.com/GGbond553/dsh-better-UI-Motion#readme",
   "repository": {

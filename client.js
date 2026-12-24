@@ -3374,9 +3374,35 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       let effortTrack = null
       let hostObserver = null
       let hostNode = null
+      let menuObserver = null
+      // Per-open bookkeeping: a drilled-in model pane adds new rows and its
+      // checked icon inside the same menu element. Weak sets keep unrelated
+      // re-renders of rows that already entered from replaying the entrance.
+      let animatedRows = new WeakSet()
+      let animatedChecks = new WeakSet()
       // Menu entrance + row stagger are JS-owned (see markMenu).
       const menuMotion = createMotionEngine()
       let enteredMenu = null
+
+      function disconnectMenuObserver() {
+        if (menuObserver !== null) menuObserver.disconnect()
+        menuObserver = null
+      }
+
+      function watchMenuPanes(menu) {
+        if (menu === null || menuObserver !== null || typeof MutationObserver !== 'function') return
+        menuObserver = new MutationObserver(() => {
+          if (trigger !== null && trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true') scheduleMenuMark()
+        })
+        menuObserver.observe(menu, { childList: true, subtree: true })
+      }
+
+      function resetMenuEntrance() {
+        enteredMenu = null
+        animatedRows = new WeakSet()
+        animatedChecks = new WeakSet()
+        disconnectMenuObserver()
+      }
 
       /**
        * Mark the dropdown so the stylesheet can own its surface, and play its
@@ -3393,7 +3419,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       function markMenu(enter = true) {
         if (trigger === null || !trigger.isConnected) return
         // A collapsed trigger means the next open is a new entrance.
-        if (trigger.getAttribute('aria-expanded') !== 'true') enteredMenu = null
+        if (trigger.getAttribute('aria-expanded') !== 'true') resetMenuEntrance()
         const id = trigger.getAttribute('aria-controls')
         let menu = id === null ? null : document.getElementById(id)
         if (menu === null) {
@@ -3412,7 +3438,10 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           }
         }
         if (menu === null) return
-        if (markedMenu !== null && markedMenu !== menu) markedMenu.removeAttribute('data-dsm-model-menu')
+        if (markedMenu !== null && markedMenu !== menu) {
+          markedMenu.removeAttribute('data-dsm-model-menu')
+          disconnectMenuObserver()
+        }
         menu.setAttribute('data-dsm-model-menu', '')
         markedMenu = menu
         // A collapsed trigger owns no entrance. The menu can still be mounted
@@ -3420,6 +3449,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // 230ms lift on a card that is on its way out re-showed it — a second
         // flash on top of the exit ghost.
         if (enter && trigger.getAttribute('aria-expanded') !== 'false') enterMenu(menu)
+        if (trigger.getAttribute('aria-expanded') === 'true') watchMenuPanes(menu)
         setupEffort(menu)
       }
 
@@ -3428,26 +3458,39 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
        * the rows follow with a small stagger. Both are engine-owned WAAPI, so
        * re-rendering the menu while it is open cannot replay them, and closing
        * the menu leaves nothing behind (no fill, no delay list to stale).
+       *
+       * 0.3 and 0.4 both drill from the root cells into a model list inside the
+       * same menu element (role menu → group, model options are menuitemradio
+       * added later). The root cells enter with the card; a later pane gets its
+       * own stagger and check spring without replaying the card or old rows.
        */
       function enterMenu(menu) {
         // Drop a reference to a menu React has already replaced.
         if (enteredMenu !== null && !enteredMenu.isConnected) enteredMenu = null
-        if (menu === enteredMenu) return
+        const newOpen = menu !== enteredMenu
+        if (newOpen) {
+          animatedRows = new WeakSet()
+          animatedChecks = new WeakSet()
+        }
         enteredMenu = menu
         // The model switcher is its own feature zone: it follows the master
         // switch and its own switch, never the transcript zone's setting.
         if (motionOff() || document.documentElement.dataset.dsmModel === 'off' || isReduced(reduce)) return
         const scale = motionScale()
         if (!(scale > 0)) return
-        menu.style.transformOrigin = 'bottom right'
-        menuMotion.enter(menu, { translate: '0 10px', scale: 0.98 }, {
-          duration: 230 * scale,
-          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-          fill: 'none',
-        }, () => { menu.style.removeProperty('transform-origin') }, { fade: false })
+        if (newOpen) {
+          menu.style.transformOrigin = 'bottom right'
+          menuMotion.enter(menu, { translate: '0 10px', scale: 0.98 }, {
+            duration: 230 * scale,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            fill: 'none',
+          }, () => { menu.style.removeProperty('transform-origin') }, { fade: false })
+        }
         const rows = menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')
         let index = 0
         for (const row of rows) {
+          if (animatedRows.has(row)) continue
+          animatedRows.add(row)
           menuMotion.enter(row, { translate: '0 5px' }, {
             duration: 230 * scale,
             delay: Math.min(index, 6) * 18 * scale,
@@ -3457,7 +3500,8 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           index += 1
         }
         const checked = menu.querySelector('[role="menuitemradio"][aria-checked="true"] > span:last-child svg')
-        if (checked !== null) {
+        if (checked !== null && !animatedChecks.has(checked)) {
+          animatedChecks.add(checked)
           // Scale rides the physical spring; opacity gets a short tween of
           // its own. Sharing the overshooting curve with opacity would clamp
           // at 1 and then blink down to 0.989 on the spring's undershoot.
@@ -3604,6 +3648,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         if (hostObserver !== null) hostObserver.disconnect()
         hostObserver = null
         hostNode = null
+        disconnectMenuObserver()
         if (frame !== 0) cancelAnimationFrame(frame)
         if (menuFrame !== 0) cancelAnimationFrame(menuFrame)
         if (labelObserver !== null) labelObserver.disconnect()
@@ -3621,6 +3666,8 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         effortTrack = null
         markedMenu = null
         trigger = null
+        animatedRows = new WeakSet()
+        animatedChecks = new WeakSet()
       }
     }
 
@@ -8702,17 +8749,18 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       const LIFETIME_MS = 90000
       /**
        * Rows that mean the turn has produced something, so the reader is no
-       * longer waiting for the first token: an injected context row, a process
-       * group (thinking / tools), a tool card, a retry, a command, the turn
-       * tail, or the error row of a stopped turn.
+       * longer waiting for the first token: a real process group (thinking /
+       * tools), a tool card, a retry, a command, the turn tail, or the error
+       * row of a stopped turn. Context-injection rows and the generic
+       * `[data-step-process]` seat are deliberately absent: both hosts mount
+       * that seat (and context rows) alongside the bubble before any output.
+       * Real elapsed work inside it carries its own `think` / call-id marker.
        */
       const TURN_CONTENT = [
-        '[data-chat-flow-kind="context"]',
         '[data-chat-flow-kind="turn-error"]',
         '[data-chat-flow-kind="turn-tail"]',
         '[data-chat-flow-kind="model-retry"]',
         '[data-chat-flow-kind="command"]',
-        '[data-step-process]',
         '[data-chat-call-id]',
         '[data-variant="think"]',
       ].join(', ')

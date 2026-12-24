@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://github.com/GGbond553/dsh-better-UI-Motion/releases/latest"><img src="https://img.shields.io/github/v/release/GGbond553/dsh-better-UI-Motion?label=release&color=4D6BFE" alt="release"></a>
-  <img src="https://img.shields.io/badge/DSH-0.3.0--rc.1%20%7C%20rc.2-4D6BFE" alt="DSH 0.3.0-rc.1 | rc.2">
+  <img src="https://img.shields.io/badge/DSH-0.3.x%20%7C%200.4.x-4D6BFE" alt="DSH 0.3.x | 0.4.x">
   <img src="https://img.shields.io/github/license/GGbond553/dsh-better-UI-Motion?color=4D6BFE" alt="license">
   <a href="https://github.com/GGbond553/dsh-better-UI-Motion/stargazers"><img src="https://img.shields.io/github/stars/GGbond553/dsh-better-UI-Motion?color=4D6BFE" alt="stars"></a>
 </p>
@@ -231,8 +231,13 @@ Process groups, tool cards, reasoning cards, context-injection rows and the whol
   25ms between spans; the chip itself springs back on the ~430ms damped tap spring.
 - **Dropdown:** 230ms 10px rise + 0.98→1 scale, **no opacity fade** (glass loses
   `backdrop-filter` below an ancestor with opacity < 1), anchored bottom-right.
-- **Rows:** stagger by `min(index, 6) × 18ms`.
-- **Check:** ~580ms damped spring from 0.35, peaking around 1.07, back to 1.
+- **Rows:** the root cells and each drilled-in pane (the model list, reasoning effort) stagger
+  independently by `min(index, 6) × 18ms`, up to six rows. Entering a child pane animates only the
+  rows that appeared: the dropdown card and root rows are not replayed. Going back to the root
+  staggers the root rows again, and unrelated re-renders do not replay anything.
+- **Check:** the selected option in the model list fades in over 160ms and springs on the ~580ms
+  damped `scale 0.35→1` curve (peak around 1.07, back to 1). After switching models and reopening,
+  the spring follows the new selection.
 - The reasoning-effort pane keeps the host's native presentation; no custom slider is drawn.
 
 ### 6. Overlay entrances and exits
@@ -311,14 +316,21 @@ briefly touches the floor stops the motion even though the model keeps writing. 
 
 ### 10. Waiting for output
 
-After sending, a `Waiting for output` row breathes over 1400ms until output starts, a
-context-injection row appears, or a review/analysis notice takes over; a 90-second cap cleans up.
-It is inserted **only after the new bubble has been committed**, plus a beat (~160ms) so the
-bubble starts and plays its own entrance first: the order is always bubble → status, never a status row
-placed under the previous message and then moved. Its 180ms entrance and 180ms exit animate
-both height and top/bottom margins. It depends on the host committing the user bubble before first
-output; if the host mounts the turn only when streaming starts (the isolated 0.3.0-rc.4 mock with
-a delayed first token), it never appears and leaves no empty row.
+After sending, a `Waiting for output` row breathes over 1400ms until output starts (the assistant
+row is mounted with `data-streaming`), reasoning or tool content appears, or a review/analysis
+notice takes over; a 90-second cap cleans up. It is inserted **only after the new bubble has been
+committed**, plus a beat (~160ms) so the bubble starts and plays its own entrance first: the order
+is always bubble → status, never a status row placed under the previous message and then moved. Its
+180ms entrance and 180ms exit animate both height and top/bottom margins.
+
+**0.3 / 0.4 host note:** both hosts mount context-injection rows and an empty
+`[data-step-process]` seat alongside the bubble before the first token. Neither placeholder counts
+as started output now; real thinking rows (`data-variant="think"`), tool calls
+(`data-chat-call-id`), commands, errors and turn-tail rows still retire the hint. On isolated
+`0.3.0-rc.4` and `0.4.0-alpha.1` with a 2.6s slow-first-token mock, the row appeared about 0.2s
+after the bubble, played its full 180ms exit as the first token arrived, and left no residue. A
+future host that commits the first token together with the bubble (no bubble before output) still
+cannot get a hint out of thin air.
 
 ### 11. The whole table
 
@@ -640,10 +652,20 @@ Every question you send — the bubble the host tags with `data-message-bubble` 
   (`data-*`, `role`, `aria-*`), never hashed class names.
 - If a future host renames a structure, that surface degrades to "no animation" without errors or
   layout damage.
-- **Declared support: `0.3.0-rc.1` and `0.3.0-rc.2`; this release was additionally checked in an isolated real Web instance of this machine's `0.3.0-rc.4`.** `package.json` sets `engines.dsh` to
-  `^0.3.0-rc.1`. Under SemVer prerelease matching that accepts `0.3.0-rc.1`, `0.3.0-rc.2`, the
-  `0.3.0` release and later `0.3.x` patches, and never `0.4`. The host validates against this range
-  and refuses anything outside it with `incompatible-version`.
+- **Declared support: DSH `0.3.x` and `0.4.x`.** `package.json` sets `engines.dsh` to
+  `^0.3.0-rc.1 || ^0.4.0-alpha.1`. Under SemVer prerelease matching, the first arm accepts
+  `0.3.0-rc.1` and later 0.3 prereleases/finals plus `0.3.x` patches; the second accepts
+  `0.4.0-alpha.1` and later 0.4 prereleases/finals plus `0.4.x` stable patches, and never `0.5`.
+  The host validates against this range and refuses anything outside it with
+  `incompatible-version`.
+- **This release was verified on isolated real Web instances of `0.3.0-rc.4` and
+  `0.4.0-alpha.1`** with the same single-file `client.js` (19 controllers, zero page errors).
+  The 0.4 alpha build keeps the row/header/send/disclosure/overlay `data-*` contracts. Its model
+  picker still drills from root cells into a `role="group"` pane; the controller now watches the
+  opened menu for pane changes, so the new model rows, reasoning-effort rows and checked icon all
+  animate, returning to the root and reopening work, and `model=off` / master / reduced motion stay
+  silent for the drilled pane as well. Early context rows and the empty process seat mounted beside
+  the bubble on 0.4 alpha no longer retire the waiting hint before output.
 - Audited on both rc builds: module registration, the `ctx.slots` / `ctx.locale` surfaces and every
   `data-*` contract this plugin uses are unchanged. 0.3.0 turned
   `[data-chat-running]` from a screen-reader-only status into the painted "deep diving" status row
@@ -721,9 +743,11 @@ are rounded to whole pixels and skipped when the rounding did not change, and lo
 never re-laid-out per frame (row measurement is throttled to 80ms, the floor comparison to 250ms).
 
 **Which versions are supported?**
-DSH **0.3.0-rc.1 and 0.3.0-rc.2**, declared as `engines.dsh: "^0.3.0-rc.1"` (which also covers
-0.3.0 final and later 0.3.x patches). Both rc contracts were audited. A renamed anchor degrades to
-"no animation" — never an exception and never a half-written state.
+DSH **0.3.x and 0.4.x**, declared as `engines.dsh: "^0.3.0-rc.1 || ^0.4.0-alpha.1"`: the 0.3 line
+from `0.3.0-rc.1`, and the 0.4 line from `0.4.0-alpha.1` through release and later `0.4.x` stable
+patches. This version verified animations and the settings page on isolated real Web instances of
+**0.3.0-rc.4 and 0.4.0-alpha.1**. A renamed anchor degrades to "no animation" — never an
+exception and never a half-written state.
 
 **Can I turn parts of it off?**
 Yes: a master switch, a speed scale (0.25–2×), eight switches (the master plus seven per-surface ones:
