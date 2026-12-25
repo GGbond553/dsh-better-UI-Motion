@@ -3,6 +3,59 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.4] — 2026-12-25
+
+修复 1.3.3 实机反馈仍然存在的两类跳动（**未贴底时新行出现**、**思考内容出现**），
+并移除实时行的逐帧布局播放，根除由此产生的频繁重排/重绘。版本号升到 **1.3.4**。
+
+### 根因（均在隔离真实页面逐帧复现）
+
+- **整列 Reserve 入口在短对话/不贴底时没有宿主滚动抵消。** 思考行或回答行挂载时，
+  `startReserveEntrance` 给整列加 `translateY(行高)`；贴底且可滚动时宿主滚下同距离正好抵消，
+  但短对话（内容不足一屏）、已上滚或宿主不跟随的情况下没有滚动可抵消，旧气泡、提示行与
+  分组整体在一帧内下移约 28–30px，再慢慢飘回。1.3.3 只修了提示行收起期间的
+  `hintLayoutMotion` 窗口，**没有覆盖挂载那一刻**。
+- **跨发送残留的 `sendLazyBaseline`。** 长对话快路径在上一次发送后把 `scrollHeight`
+  写入基线并留给下一轮；未贴底发送时回显气泡把整段历史增长当作本次位移，复现为按下
+  Enter 后整列瞬时下移 **249px**、约 120ms 后回弹。
+- **新行与已有轨道互相打架。** 长对话快路径跳过了用户/上下文/过程行的布局播放，但宿主
+  仍为这些行增加 floor 并滚动跟随；已有一条约 80px 的入口轨道不知道新增长，导致旧内容
+  单帧上跳 **49px**。提示行收起、新思考行挂载与 Reserve/JS follower 共用同一位移通道，
+  谁先谁后都会产生叠加或冻结帧。
+- **逐帧布局是频繁重绘的来源。** 旧 `stageTick` 对每个实时行每帧写
+  `max-height`/`margin-top`/遮罩变量并读 `scrollHeight`，一轮实测有 244 次行
+  `style` 写入、分布在 38 个时间点并拖到进入回合 9.2 秒后；整列高度变化持续驱动宿主的
+  `ResizeObserver → followTail` 与重排。
+
+### 修复
+
+- **实时行不再由 JS 写布局**：自然高度由宿主落位一次；删除 `stageTick`、`data-dsm-staged`、
+  `data-dsm-reserve`、行级 Reserve 观察器、`startReserveEntrance`、`sendLazyBaseline`、
+  `dsmSendQuick`、`hintLayoutMotion` 以及 `max-height`/margin/渐隐遮罩整套实现。
+- **贴底增长改为 additive 合成器轨道**：flow 列与滚动视口各一个 `ResizeObserver`，把真实
+  floor 增量追加为列上的 380ms `translateY` 动画（`composite: 'add'`）。每次增长一条独立
+  轨道，既不取消也不重启已有轨道；提示行开合、思考行挂载、流式文字增量都进入同一个账本。
+  回缩不加轨道，交给对应高度动画。
+- **不贴底时只揭示新行自己**：列上没有任何 transform；新行及其块级卡片用 320ms
+  `clip-path: inset(0 0 100% 0 → 0)` 在最终盒子内显出，上方旧行与滚动位置保持不动。
+- **唯一所有者与完整释放**：揭示只读 `followingTail` 的宿主实况；发送视口认领（smooth/keep）、
+  wheel/pointer、隐藏窗口、切会话、总开关关闭与卸载都会取消轨道、清 `will-change` 并还原。
+
+### 验证
+
+- 隔离真实 DSH Web（144Hz、1440×960）：干净短对话中用户气泡固定在 92–168px，提示行
+  168→196px 后收起，思考/回答分组的边界每帧 1–3px 平滑移动，整段列 `transform: none`。
+- 77 轮 / >300 行长对话：贴底发送首帧 80px 滚动与 80px 列位移同帧出现，旧行不动；
+  新增长只追加轨道，最大并发 15 条。未贴底发送不再出现 249px 过冲；流式时上滚再等新行，
+  旧行逐帧最大位移 **0px**、列 transform 始终 `none`；多行快速发送的输入框回落与气泡增长
+  也由同一账本连续补偿。
+- 一轮发送中行 `style` 写入由 **244 次 / 38 个时间点 / 拖至 9.2s** 降为 **96 次 /
+  单一 22ms 批处理**（全部是一次性 `contain-intrinsic-size` 懒层预量，无逐帧写入）。
+  所有隔离运行 `pageerror` 0。
+- `smoke-apply`、`motion-hygiene`、`send-view`、`row-stage`、`motion-physics`、
+  `session-switch`、`settings-render`、`version-audit` 全部通过；`row-stage.cjs` 与
+  `motion-hygiene.cjs` 已改为自然布局 / additive 轨道的契约断言。
+
 ## [1.3.3] — 2026-12-25
 
 修复 1.3.2 发布后实机反馈的**思考开始时的提示行跳动**，并清除 1.3.2 中一处只在

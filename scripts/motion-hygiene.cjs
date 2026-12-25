@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Guard rails: disabled diagnostics stay off the send hot path, the stage
-// keeps its clamped read-first schedule, composer glass survives host style
-// injection order, and IME confirmation never claims the send timeline.
+// Guard rails: disabled diagnostics stay off the send hot path, live rows use
+// natural layout with compositor-only reveal (no clamps or per-frame layout
+// writes), composer glass survives host style injection order, and IME
+// confirmation never claims the send timeline.
 // Structure + subprocess timing only; real browser/render behaviour is
 // verified outside this package.
 const assert = require('node:assert')
@@ -16,22 +17,8 @@ assert.ok(source.includes("const DIAG_DEBUG_KEY = 'dsh-better-ui-motion.debug'")
 assert.ok(source.includes("try { DIAG.enabled = localStorage.getItem(DIAG_DEBUG_KEY) === '1' }"), 'diagnostics have an explicit opt-in')
 assert.ok(source.includes("if (!DIAG.enabled || typeof window === 'undefined') return"), 'diagPush and installer are inert by default')
 assert.ok(source.includes('if (DIAG.enabled) diagStartSend()'), 'send sampler is not even called when off')
-assert.ok(source.includes('const why = DIAG.enabled ? [] : null'), 'batch diagnostic reasons are not allocated when off')
-assert.ok(source.includes('if (why !== null) diagPush(\'batch\''), 'batch logger is skipped when off')
 assert.ok(!source.includes('DIAG.timer = 0\n      diagFlush()'), 'boot no longer orphans the throttle timer')
 assert.ok(source.includes('diagClearTimer()'), 'disposer clears a pending diagnostic throttle')
-
-const stageStart = source.indexOf('      function stageTick(now) {')
-const stageEnd = source.indexOf('      function stagePayOwed(', stageStart)
-const stage = source.slice(stageStart, stageEnd)
-const reads = stage.indexOf('let measured = null')
-const firstFor = stage.indexOf('for (const [element, item] of stage.items)', reads)
-const writes = stage.indexOf('for (const [element, item] of stage.items)', firstFor + 1)
-assert.ok(reads > 0 && writes > reads, 'stageTick has a separate read prepass')
-assert.ok(firstFor < stage.indexOf('measured.set(element, element.scrollHeight)', reads), 'height is read inside the read prepass')
-assert.ok(stage.indexOf('measured.set(element, element.scrollHeight)', reads) < writes, 'scrollHeight is read before the write loop')
-assert.ok(stage.includes('if (measured !== null && measured.has(element))'), 'write loop consumes cached measurements')
-assert.ok(!stage.slice(writes).includes('element.scrollHeight'), 'write loop performs no height read')
 
 assert.ok(source.includes('rowMotion.play(button, [{ scale: 0.92 }, { scale: 1 }]'), 'send CTA uses the engine-owned pop')
 assert.ok(source.includes('menuMotion.play(checked,'), 'model check is engine-owned')
@@ -119,36 +106,53 @@ assert.ok(source.includes("const turnTrigger = target.closest('[data-turn-trigge
 assert.ok(source.includes('toggle.parentElement !== turnTrigger'), 'only the trigger header button toggles its section, not nested body controls')
 assert.ok(source.includes('prepareCardOverlay(turnTrigger, toggle)'), 'closing a trigger preserves its body through a transient overlay')
 assert.ok(source.includes('cloned = cloned.children[path[index]]'), 'trigger overlay hides the cloned header button while keeping its flow space')
-assert.ok(source.includes("html[data-dsm-lazy-live='on']") && source.includes('[data-dsm-lazy-size]:not([data-dsm-staged])'), 'long live transcripts lazily contain only pre-sized offscreen rows, never a staged row or a brand-new tail row')
+assert.ok(source.includes("html[data-dsm-lazy-live='on']") && source.includes('[data-dsm-lazy-size]'), 'long live transcripts lazily contain only pre-sized offscreen rows, never a brand-new tail row')
 assert.ok(source.includes('function syncLiveLazy(live)') && source.includes('function seedLazyIntrinsicSizes()') && source.includes('function clearLazyIntrinsicSizes()'), 'auto lazy rows are gated to long live transcripts, sized before the layer turns on, and removed afterwards')
 assert.ok(source.includes("row.style.setProperty('contain-intrinsic-size', `auto ${height}px`)"), 'each lazy row receives its real rendered height as the intrinsic placeholder')
-assert.ok(source.includes('if (row && longLive && element.getAttribute(\'data-chat-flow-kind\') !== \'assistant-step\') continue') && source.includes('if (!row && longLive) continue'), 'long-context fast path lets echo/process rows keep natural height while the answer uses Reserve & Lag')
 assert.ok(source.includes('const GHOST_LIFT_MS = 380') && source.includes("const GHOST_EASE = 'cubic-bezier(0.42, 0, 1, 1)'"), 'the send lift spans the host commit window on its own compositor clock')
-assert.ok(source.includes('[data-dsm-staged][data-dsm-stage-band]') && source.includes("element.removeAttribute('data-dsm-stage-band')"), 'stage fade mask is attached only while the band is painted')
-assert.ok(source.includes('function startReserveEntrance(element, total, gap)'), 'assistant row can enter directly through the layout-static reserve path')
+
+// Live rows never relayout: the old max-height/margin clamp, fade mask, row
+// ResizeObserver and scrollHeight polling are gone, not merely bypassed.
+for (const removed of [
+  'data-dsm-staged', 'data-dsm-reserve', 'data-dsm-stage-band', '--dsm-stage-fade',
+  'function stageTick', 'function beginStage', 'function startReserveEntrance',
+  'function beginReserveObservation', 'function addReserveLag', 'function switchRevealToRow',
+  'function startRevealTrack', 'function reserveTailEligible',
+  'sendLazyBaseline', 'dsmSendQuick', 'hintLayoutMotion', 'function adoptLiveRow',
+  'function releaseHeld', 'function queueStage', 'function flushStageQueue',
+]) assert.ok(!source.includes(removed), `obsolete relayout machinery is removed: ${removed}`)
+
+// Natural-layout tail reveal: one ResizeObserver ledger feeds additive
+// compositor transforms. Every later growth adds a track; none is cancelled
+// or replaced while it decays, so a slow React commit cannot freeze or snap it.
+assert.ok(source.includes('const flowLag = {') && source.includes('const flowLagTracks = new Set()'), 'flow lag is a set of additive reveal tracks')
+assert.ok(source.includes('function hostFollowsTail()') && source.includes("scrollEl.querySelector('[data-chat-following-tail]') !== null"), 'tail compensation only runs while the host itself is following the tail')
+assert.ok(source.includes('function canCarryFlowLag()') && source.includes('if (sendView !== null) return false') && source.includes('if (viewportHeld() || glidePointer'), 'send viewport ownership and reader gestures keep the reveal controller out')
+assert.ok(source.includes('function onFlowLagLayout()') && source.includes('const delta = floor - flowLag.floor') && source.includes('if (!(delta > 0.01)) return') && source.includes('queueFlowLagDelta(delta)'), 'one positive floor delta per layout change enters the reveal; shrinking rows are left to their own animation')
+assert.ok(source.includes('flowLag.boxRO = new ResizeObserver(onFlowLagLayout)') && source.includes('flowLag.scrollerRO = new ResizeObserver(onFlowLagLayout)'), 'the flow column and the scroll viewport (composer height) are observed without layout reads in callbacks')
+assert.ok(source.includes('function flushFlowLagPending()') && source.includes("composite: 'add'") && source.includes("fill: 'none'") && source.includes('flowLagTracks.add(track)') && source.includes('if (flowLagTracks.size === 0) clearFollowerForFlowLag()'), 'growth is carried by additive compositor WAAPI tracks, never by rewriting an existing track')
 {
-  const turnContentStart = source.indexOf('const TURN_CONTENT = [')
-  const turnContentEnd = source.indexOf('].join', turnContentStart)
-  const turnContent = source.slice(turnContentStart, turnContentEnd)
-  assert.ok(turnContent.includes('[data-chat-flow-kind="turn-tail"]') && turnContent.includes('[data-chat-call-id]') && turnContent.includes('[data-variant="think"]') && !turnContent.includes('[data-chat-flow-kind="context"]') && !turnContent.includes('[data-step-process]'), 'waiting hint ignores early context rows and the empty process seat, retiring on real think/tool/output rows')
+  const carry = source.slice(source.indexOf('function canCarryFlowLag()'), source.indexOf('function playLocalReveal('))
+  assert.ok(!/\.style\.(height|maxHeight|marginTop|marginBottom)\s*=/.test(carry), 'flow lag path never writes layout properties')
+  assert.ok(!carry.includes('requestAnimationFrame(flowLag'), 'no JS per-frame loop is needed for the compositor reveal')
+  assert.ok(carry.includes('queueMicrotask(flushFlowLagPending)'), "one frame's growth is batched before starting its additive tracks")
 }
-assert.ok(source.includes('function beginReserveObservation(element, initialHeight, ownMargin = false)'), 'reserve growth is fed by ResizeObserver border-box records, not scrollHeight polling')
-assert.ok(source.includes('function switchRevealToRow(element)') && source.includes('function maybeSwitchRevealToRow(element)'), 'reveal moves from the flow column onto the covering active row')
-assert.ok(source.includes("const GLIDE_EASE = 'cubic-bezier(0.22, 0.61, 0.36, 1)'") && source.includes('function cubicBezierEase(') && source.includes("easing: GLIDE_EASE, fill: 'forwards'"), 'reserve/glide reveal is one composited cubic-bezier transform track')
+assert.ok(source.includes('function playLocalReveal(element)') && source.includes("clipPath: 'inset(0 0 100% 0)'") && source.includes("clipPath: 'inset(0 0 0 0)'") && source.includes('LOCAL_REVEAL_MS = 320'), 'away from the tail a row reveals itself in place with a compositor clip, never translating the column')
+{
+  const observer = source.slice(source.indexOf('function handleFlowRecords(records)'), source.indexOf('function bindCard()'))
+  assert.ok(observer.includes('const lagCarriesRows = canCarryFlowLag()') && observer.includes('if (lagCarriesRows) continue') && observer.includes('playLocalReveal(target)'), 'the flow observer chooses between compositor tail lag and an in-place clip')
+  assert.ok(!/\.style\.(maxHeight|marginTop|marginBottom|height)\s*=/.test(observer), 'flow observer never writes a row height or gap')
+}
+assert.ok(source.includes('function clearFollowerForFlowLag()') && source.includes('cancelGlideTrack()') && source.includes("glideBox.style.removeProperty('translate')"), 'the older JS follower is cleared before additive tracks own the column')
 assert.strictEqual((source.match(/function startGlideTrack\(/g) || []).length, 1, 'only one glide track implementation is defined')
 assert.ok(!source.includes('glideEasing('), 'the compositor glide path does not reference the removed linear() easing builder')
-assert.ok(source.includes('const hintLayoutMotion = { until: 0 }') && source.includes('if (now < hintLayoutMotion.until) return'), 'the hint collapse owns its own host-follow window and is not folded into the reserve track')
-assert.ok(source.includes('const duration = 260 * scale') && source.includes('hintLayoutMotion.until = Math.max(hintLayoutMotion.until, performance.now() + duration + 120)'), 'hint collapse eases in/out over 260ms and extends the guard for its full duration')
-assert.ok(source.includes('function dropJsGlideForReserve()') && source.includes('if (target === glideBox) dropJsGlideForReserve()'), 'a reserve track drops the JS follower before taking the same distance on transform')
-assert.ok(source.includes('if (reserveAnims.size > 0) {') && source.includes("if (longLive && element.hasAttribute('data-submission-echo'))"), 'reserve owns positive scroll steps; the host echo bubble is pre-compensated before its scroll write')
+assert.ok(source.includes('const duration = 260 * scale') && source.includes("easing: 'cubic-bezier(0.37, 0, 0.63, 1)'"), 'hint collapse eases in and out over 260ms without any separate follower guard')
 assert.ok(source.includes('const quickCollapse = hasText && (editor.innerText || ') && source.includes('.includes('), 'multi-line drafts on long transcripts take the quick-collapse path')
 assert.ok(source.includes('if (!quickCollapse) beginBridge()') && source.includes('if (!quickCollapse) scheduleCollapse(panel)'), 'quick collapse leaves the composer height to the host instead of pinning/animating it')
-assert.ok(source.includes('sendLazyBaseline = scrollEl !== null ? scrollEl.scrollHeight : 0') && source.includes('const measured = scrollEl.scrollHeight - sendLazyBaseline'), 'the echo pre-compensation measures the net scrollHeight change after the host collapse')
-assert.ok(source.includes("const quickSend = document.documentElement.dataset.dsmSendQuick === 'on'") && source.includes('startRevealTrack(carried + extra)'), 'quick collapse folds late canonical/context row scroll deltas into the carried reveal')
-assert.ok(source.includes("if (reserveTail !== null || revealLag > 0.5 || reserveAnims.size > 0) resetGlide()"), 'motion gates cancel active reserve animations')
+assert.ok(source.includes('if (flowLagOwnsColumn() || glideTrack !== null || glideFrame !== 0) resetGlide()'), 'motion gates cancel active reveal animations')
 {
   const resetBody = source.slice(source.indexOf('function resetGlide()'), source.indexOf('function glideStep('))
-  assert.ok(resetBody.includes('reserveTarget = null') && resetBody.includes('cancelReserveAnimations()'), 'glide reset detaches the row reveal target and its WAAPI tracks')
+  assert.ok(resetBody.includes('stopFlowLag()') && resetBody.includes('cancelGlideTrack()'), 'glide reset tears down additive reveal and follower tracks together')
 }
 const flushStart = source.indexOf('      function flush() {', source.indexOf('function applyTurn'))
 const flushEnd = source.indexOf('      function queue(', flushStart)
@@ -163,4 +167,4 @@ const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6
 assert.strictEqual(smoke.status, 0, smoke.stderr || smoke.stdout)
 assert.ok(smoke.stdout.includes('SMOKE_OK effects: 19 disposers: 19'), 'all controllers still install and dispose')
 assert.ok(elapsedMs < 650, `smoke exits promptly without the old 1.2s diagnostic tail (was ${elapsedMs.toFixed(1)}ms)`)
-console.log(`MOTION_HYGIENE_OK diagnostics: inert reason-arrays: off stage: read-before-write gates: master/model/reduced disclosure: tail-only floor anchor smoke: ${elapsedMs.toFixed(0)}ms`)
+console.log(`MOTION_HYGIENE_OK diagnostics: inert reveal: natural-layout additive tracks local clip: in-place gates: master/model/reduced disclosure: tail-only floor anchor smoke: ${elapsedMs.toFixed(0)}ms`)

@@ -52,7 +52,7 @@ If any line below sounds familiar, this plugin is for you:
 
 | What you see | What happens here |
 |---|---|
-| New answers pop in, or bounce before they settle | Rows grow from **zero height** on a calibrated curve — 0px on the first frame, 1px on the second |
+| New rows or old content jump when a send or reasoning starts | Live rows keep natural layout; only compositor offset or a per-row clip moves, with no per-frame relayout |
 | The viewport stutters while the model writes | Every hard jump of the host's follow becomes a **visual glide**; following never stops mid-answer |
 | A send shoves the transcript by 20–40px | Every pixel the composer gives back is paid by a placeholder, so the **content height never changes** |
 | Sending from history teleports you to the bottom | **Viewport on send**: glide to the bottom / stay where I am / jump, your choice |
@@ -90,11 +90,11 @@ is the whole thing.
 
 ## What changes
 
-In one line: **new content grows in; old content folds back.**
+In one line: **new content enters smoothly; old content folds back.**
 
 | Surface | Motion |
 |---|---|
-| Sending a message | The draft text slides out of the card on a curve, the card collapses exactly once, and the answer grows from zero height |
+| Sending a message | The draft text slides out of the card on a curve, the card collapses exactly once, and the answer is revealed by compositor offset without moving old content |
 | Expanding a process/tool/thinking group | Height opens over 340ms and closes over 260ms instead of snapping |
 | Menus, dialogs, tooltips | Lift/scale in without a fade (a fade would kill glass blur); a 150ms clone fades out on close |
 | Switching models | The label swaps with a 2.5px blur-and-rise, rows stagger in, the selection pops a check |
@@ -116,41 +116,16 @@ All durations below are what the current build actually runs. Token-driven durat
 by `--dsm-scale` (0.25–2 in Settings); layout-clock timelines are calibrated individually, as noted
 below and in §12.
 
-### 1. The row growth curve: the signature effect
+### 1. Live rows: one natural layout, a compositor entrance — the signature effect
 
-A new row does not appear at full size. It grows from **zero height** to its natural height on a
-rate curve calibrated to **660ms of total travel**:
+A live row is no longer given a JS height. The host lays it out once at its real content height; the plugin only decides how that row enters the viewport, on the compositor:
 
-- The internal rate is derived from the distance, so a 2px row, a 40px row and a 400px row all
-  settle at about 672ms. Short rows do not flicker; long answers do not make you wait.
-- The **first growth of a row is an entrance, and it starts at a real zero**: 320ms of
-  ease-in-out (`0.5 − 0.5·cos(πt)`, zero slope at both ends). Measured frame by frame the
-  height reads `0, 1, 2, 4, 6, 8, 10, 13, …, 38` — zero on the first frame, one pixel on the
-  second. Later growth of the same row still uses the catch-up law below: that is following
-  content, not entering. And a row the host commits **empty** — which is what the user bubble
-  is — is given a target of zero, never a placeholder. It used to be floored to 12px, so the
-  empty box grew to 12px (nothing painted, so nothing looked wrong), the bubble landed inside
-  a box that was already 12px tall, and its first paint was that top slice: "it shows a bit
-  of the top edge first, then starts moving".
-- It animates **`max-height` only** — never `height`, never `overflow` — so the row keeps
-  `height:auto`, children keep the same margin-collapse behaviour, and removing the inline style
-  at the end does not jump.
-- Cropping is done with a `mask-image` gradient: boxes over 100px get a 25px bottom fade that
-  eases in over 150ms and out over 220ms.
-- New rows are queued and clamped **inside the mutation callback itself**: all reads first, then all
-  writes, at most one forced layout per batch. That callback is a microtask, so wherever the host
-  inserts the DOM — a normal task, its own rAF, a `ResizeObserver` callback — the clamp still lands
-  before the next paint. It never paints one frame at full height and collapses afterwards; that one
-  frame is the whole of the "new row bounces" symptom. Height is written every frame (rounded to
-  whole pixels, skipped when the rounding did not change), and re-measurement is throttled to 80ms.
-- Playback is limited to an active turn (plus a 4-second tail window for files-changed and action
-  rows). Loading history or paging up never replays entrances.
-- Each row also settles **horizontally** over 220ms: 6px from the right for user rows, 6px from the
-  left for every other row. The vertical offset and the scale are gone — the growth curve already
-  owns the vertical axis, and an extra 8px rise plus a 0.985→1 scale put three vertical trajectories
-  on the same content, finishing on different clocks. That combination is what reads as a bounce. It
-  does **not** fade either: an ancestor opacity below 1 disables `backdrop-filter`, which would break
-  the glass bubble during the entrance.
+- **Height, margins and observers go back to layout.** The plugin never writes `height`, `max-height` or `margin-top`, does not advance a row height per frame, and does not watch `characterData` or poll `scrollHeight`. User bubbles, context rows, reasoning rows and answers are their final boxes on the first painted frame: no zero/12px pre-slice, no max-height clamp, no bottom fade mask and no 80ms re-measure.
+- **At a followed tail, floor growth becomes additive compositor tracks.** Only when the reader is at the floor, the host is following (`data-chat-following-tail`) and the transcript can actually scroll, the ResizeObserver on the flow column and the scroll viewport turns every floor growth Δ into an **380ms** `translateY` track on the column (`cubic-bezier(0.22, 0.61, 0.36, 1)`, `composite: 'add'`). The host's scrollTop advance and this offset cancel on the first frame, so old rows stay put; tracks decay independently, and new growth appends tracks without cancelling or restarting a running one. A slow React commit therefore cannot freeze reveal motion already handed to the compositor. Hint open/close, composer collapse, reasoning-row arrival and streaming text all feed the same floor ledger; shrinks append nothing and stay with the shrink's own height animation.
+- **Away from the tail, only the new row reveals in place.** When the reader has scrolled up, is mid-transcript or the content is shorter than the viewport, the column is not translated at all. A new row (or block card) reveals top-to-bottom inside its final box with a **320ms** `clip-path: inset(0 0 100% 0) → inset(0 0 0 0)`. Rows above and the scroll position do not move; content below does not jump a frame and then make room.
+- **Only compositor properties are written.** Followed growth uses additive `transform`; the off-tail path uses `clip-path`. A temporary `will-change: transform` lives on the flow column only while tracks run and is removed when the last track ends, a gesture takes over, the session changes or the controller disposes. There is no per-frame JS loop and no per-frame layout read/write. Engines without WAAPI/additive compositing simply keep natural layout.
+- **Live turns only.** History loads, paging up and returning to an old session never replay an entrance; a 4-second tail window after a turn lets trailing cards use the same reveal. Rows keep only a 220ms horizontal 6px settle (translate only; no scale or fade that would break glass).
+- **Measured in the real isolated Web page (77-turn transcript, >300 rows):** at a followed tail, the first scroll advance Δ=80px and the 80px column offset appear on the same painted frame while old rows stay put; later growth adds 16px/40px tracks, peaking at 15 concurrent tracks. Sending while scrolled up puts **no transform on the column**, shifts old rows by 0px and lets the host glide to the tail. Scrolling up during streaming and waiting for the answer row: old rows move by a maximum of **0px per frame**, column transform stays `none`. Per-frame `max-height`/`margin-top` writes are **0**. Row style writes over a turn dropped from **244 writes across 38 timestamps lasting up to 9.2s** in the previous release to **96 writes in one 22ms batch** (only the one-off lazy `contain-intrinsic-size` seed), with no per-frame row writes.
 
 ### 2. Disclosures that ease
 
@@ -234,31 +209,14 @@ Process groups, tool cards, reasoning cards, context-injection rows and the whol
    the live window; switching sessions ends the old ghost immediately, and a second gesture can
    never replace the active ghost's cleanup slot.
 
-**Long-context send hardening (1.3.3):**
+**Long-context and multi-line sends (refactored in 1.3.4):**
 
-- **Size first, then go lazy.** Long transcripts (48+ direct flow children) enable
-  `data-dsm-lazy-live` only while a send/turn is live. The old rule switched every row to the
-  140px placeholder at once: on a 317-row fixture `scrollHeight` collapsed from 258,257px to about
-  62,160px and the host had to reflow/re-pin the viewport. The controller now reads each row's real
-  height in one batch, writes `contain-intrinsic-size: auto <measured>` inline, and only then turns
-  on `content-visibility:auto`; scrollHeight stays unchanged. Only those pre-sized rows
-  (`[data-dsm-lazy-size]`) join the live layer; tail rows that land after the send keep their real
-  layout, so stage measurement no longer reads a new row as 140px. Closing the layer, switching
-  sessions and unloading restore the inline values. In the real 317-row fixture scrollHeight stayed
-  258,257px across the toggle (it dropped to 62,160px without the seeding).
-- **Long-context send fast path.** While the auto lazy layer is active, user-echo, context and
-  process rows no longer animate `max-height`, margins and fade masks every frame; they land at
-  natural height with the compositor-only 6px X settle. Only the streaming answer row keeps the
-  Reserve & Lag compositor `linear()` track. This removes the per-frame column relayout and host
-  `ResizeObserver → followTail` chain during the send window.
-- **Measured honestly.** Isolated real rc4 Web, clean 77-turn / 317-row fixture, 1269×621. In
-  frame-by-frame CDP screencast, ghost text, bubble and following content changed about every
-  14–20ms for 1/2/3-line sends; on a 1-line send the bubble was present ~110ms after Enter vs
-  ~233ms in the user's recording of the old build, where the screen sat unchanged for ~150ms.
-  The host's own React commits still cost 20–36ms of JS + style + forced layout each (with every
-  plugin animation switched off, the host floor still drops on the order of 9–16 frames), so the
-  plugin's goal is to remove its own extra layout/long tasks and cover the host commit window with
-  compositor motion — not to claim a zero-drop 60fps host.
+- **The stale `sendLazyBaseline` is gone.** In the previous release the fast path kept its `scrollHeight` baseline and `dsmSendQuick` flag from the previous send into the next one. On the next off-tail send the echo bubble measured all intervening transcript growth: the old code reproduced a **249px** downward snap of the whole old transcript on Enter, returning about 120ms later. The new ledger only reads the floor delta of the current layout; no cross-turn baseline exists.
+- **No per-frame `max-height` playback on live rows.** The old `stageTick` wrote `max-height`, `margin-top` and a fade variable on bubble/context/process rows every animation frame and read `scrollHeight` to re-measure, driving whole-column relayout and the host's ResizeObserver/follow chain. 1.3.4 removes `stageTick`, `data-dsm-staged`, `data-dsm-reserve`, the per-row reserve ResizeObserver, the Reserve entrance and the `hintLayoutMotion` guard. A live row lays out naturally once and enters the viewport only through the compositor tracks in §1.
+- **One translation owner for the column.** Additive tracks animate the flow column directly; the old JS follower is cleared and yields before reveal starts, and wheel, touch, session switch, hidden document and dispose all cancel through `resetGlide()`. Host follow scroll is not folded into a second reserve track, so the same distance is never compensated twice in one frame; hint collapse no longer needs a timed window to opt out of the follower.
+- **The long-transcript fast layer stays.** Auto lazy rows still turn on only for long conversations (≥48 direct flow children) during a live send/turn. Real heights are seeded into `contain-intrinsic-size: auto <height>` before `content-visibility:auto` is enabled, so `scrollHeight` does not collapse; only those seeded rows join the layer and new tail rows keep real layout. Cleanup runs on disable, switch and dispose.
+- **Multi-line sends** still leave the host to clear and collapse the composer. Composer height change, new bubble growth and hint height changes enter one floor ledger, so no snapshot from an older turn can miscalculate them and the 200ms composer animation no longer races a second viewport compensation.
+- **Test scope:** isolated real DSH Web compatible runtime, 1440×960 viewport (144Hz display), 77-turn fixture; `pageerror` 0; full static suite passes. The host's own React commit still contains 60–100ms main-thread tasks (with all plugin motion off too); every new reveal animation runs on the compositor instead of adding per-frame layout on top.
 
 ### 4. A composer that responds
 
@@ -343,26 +301,12 @@ them would reflow the whole transcript.
 
 ### 9. While the model writes: continuous follow, no stop at the floor
 
-This is the core fix. The host's own follow assigns `scrollTop` directly within 25px of the
-floor, so once it catches up with the output, the scroll has no animation left; a paragraph that
-briefly touches the floor stops the motion even though the model keeps writing. Now:
+This is the core fix. The host's own follow assigns `scrollTop` directly within 25px of the floor, so once it catches up with output the scroll motion stops. Now:
 
-- **The plugin glides the flow itself.** During a live turn, every time the host jumps to the
-  floor the plugin shifts the conversation flow down by the same distance, then eases that offset
-  back to zero over **about 250ms**. The real `scrollTop` never moves, so the host's follow state,
-  scrollbar and virtualizer stay correct; the reader sees the content slide into place. Each new
-  piece of content adds another small offset, so the glide keeps playing until the turn ends.
-- **Released when the turn ends.** The offset and its gesture listeners are removed after the
-  turn (including the 4-second tail window). A wheel, touch or scrollbar drag resets it
-  immediately, and the plugin's own send bridge and back-to-bottom scrolling are never shifted.
-- **The tail row keeps growing.** The row stage keeps the last live row clamped at its current
-  height. When the model appends another paragraph to the same row, it keeps growing on the
-  **660ms calibrated curve**; a newer row takes over when it arrives, and history still never
-  plays.
-- **Returning to a running conversation.** On a session switch the flow and scroller are rebound
-  immediately. If the new conversation carries `[data-streaming]` / `[data-chat-running]` /
-  `[data-holding]`, the plugin adopts the current tail row at its current height (nothing is
-  replayed from zero) and continues following and growing it.
+- **The flow ledger catches floor growth.** While the reader is at the floor and the host is following, the ResizeObserver pair on the flow column and scroll viewport appends each floor growth Δ as **380ms additive compositor translation** on the column (`cubic-bezier(0.22, 0.61, 0.36, 1)`). The real `scrollTop`, following state, scrollbar and virtualizer stay untouched; old rows first hold their position and then glide up as tracks decay. Every new piece of content appends its own track without restarting existing ones, so continuous output is one coherent motion.
+- **No column translation away from the tail.** When the reader scrolls up or is mid-transcript the host does not follow, and the column receives no transform. A new row only reveals itself in place with a 320ms `clip-path`, leaving rows above and the scroll position fixed. Wheel, touch, drag, keyboard scrolling, send viewport claims (smooth / keep) and turn end all release this layer; a hidden document does not start tracks.
+- **Returning to a running conversation** rebinds the flow, scroller and both ResizeObservers immediately. With `[data-streaming]` / `[data-chat-running]` / `[data-holding]` present, history is not replayed; only subsequent real floor growth is carried.
+- **Tail rows and the hint share one ledger.** Streaming answer growth, a reasoning row appearing inside a process group and hint open/close all enter through real floor deltas. The hint's own 180ms/260ms height animation owns only its box; the column offset is handled once by the ledger, with no mutual freeze or timed skip.
 
 ### 10. Waiting for output
 
@@ -371,14 +315,15 @@ row is mounted with `data-streaming`), reasoning or tool content appears, or a r
 notice takes over; a 90-second cap cleans up. It is inserted **only after the new bubble has been
 committed**, plus a beat (~160ms) so the bubble starts and plays its own entrance first: the order
 is always bubble → status, never a status row placed under the previous message and then moved. Its
-180ms entrance and 180ms exit animate both height and top/bottom margins.
+180ms entrance uses height and top/bottom margins; its 260ms exit (`cubic-bezier(0.37, 0, 0.63, 1)`)
+eases in and out while the column offset is carried by the same additive ledger as §1 / §9.
 
 **0.3 / 0.4 host note:** both hosts mount context-injection rows and an empty
 `[data-step-process]` seat alongside the bubble before the first token. Neither placeholder counts
 as started output now; real thinking rows (`data-variant="think"`), tool calls
 (`data-chat-call-id`), commands, errors and turn-tail rows still retire the hint. On isolated
 `0.3.0-rc.4` and `0.4.0-alpha.1` with a 2.6s slow-first-token mock, the row appeared about 0.2s
-after the bubble, played its full 180ms exit as the first token arrived, and left no residue. A
+after the bubble, played its full 260ms exit as the first token arrived, and left no residue. A
 future host that commits the first token together with the bubble (no bubble before output) still
 cannot get a hint out of thin air.
 
@@ -386,8 +331,8 @@ cannot get a hint out of thin air.
 
 | Surface | Duration | Curve / mechanism |
 |---|---|---|
-| Row entrance (first growth) | 320ms | `0.5 − 0.5·cos(πt)`, zero slope at both ends |
-| Row growth (later) | 660ms calibrated | exponential rate law, written every frame |
+| Row reveal (off-tail / short chat) | 320ms | `clip-path: inset(0 0 100% 0 → 0)`, clips only the new row |
+| Row reveal (followed tail) | 380ms per growth | additive `translateY` compositor tracks, summed |
 | Send → scroll to the floor | 420ms | easeInOutCubic (the back-to-bottom curve) |
 | Row horizontal settle | 220ms | `cubic-bezier(0.22,1,0.36,1)` |
 | Disclosure open / close | 340 / 260ms | same, WAAPI |
@@ -400,12 +345,12 @@ cannot get a hint out of thin air.
 | Model label swap | 260ms (25ms stagger) | `ease-out` |
 | Model dropdown / rows / check | 230 / 18ms stagger / 580ms | `ease-out` / physical `pop` spring on check scale only, with a separate 160ms opacity tween |
 | Live smooth follow | ~250ms settle | critically damped second-order follower, ω=22.22 rad/s (same mean lag as τ=90ms), for the whole turn |
-| Tail row keeps growing | 660ms calibrated | clamp retained until the turn ends |
+| Tail streaming growth | 380ms per floor Δ | appends additive tracks; no row height/margin writes |
 | Back to bottom | 420ms | easeInOutCubic |
 | Session switch | 240ms | `ease-out` (translate only, compositor) |
 | Todo / dock panel | 330ms | `ease-out` |
 | First-token pulse | 1400ms loop | `ease-in-out` |
-| Waiting-row entrance / exit | 180ms | height + top/bottom margins |
+| Waiting-row entrance / exit | 180 / 260ms | entrance `0.22,1,0.36,1`; exit `cubic-bezier(0.37,0,0.63,1)` (height + top/bottom margins) |
 
 ### 12. Feel, compatibility and input boundaries: real damped motion, a calmer follower and a quieter hot path
 
@@ -433,22 +378,20 @@ real part of this plugin and can be checked numerically or against recorded fram
   `cubic-bezier` and lighter timing.
 - **Press follows the finger; release carries the tone.** `:active` uses the 130ms overshoot-free
   `ease-soft`; the `tap` spring plays only on release. Springs animate `scale` / `transform` only.
-- **Critically damped live follow.** The old first-order decay reached peak speed on the event frame.
-  The new analytic follower advances both displacement and velocity,
-  `x(t)=(x₀+(v₀+ωx₀)t)e^(−ωt)`, with `ω=2/τ=22.22 rad/s`. It has the same mean lag as τ=90ms, starts
-  from zero velocity and never overshoots. Each new host step adds displacement while keeping
-  velocity, so consecutive arrivals form one continuous glide. Wheel, touch, dragging, pointer,
-  large jumps and turn end clear both states. It still writes only the flow's visual `translate`:
-  no real `scrollTop`, no layout read, no extra rAF. Repeated whole-pixel values are not rewritten.
-  **The timing/velocity figures are from an independent synthetic model, not a phone-FPS promise.**
+- **Live rows are handed to the compositor only.** Followed growth is an additive `translateY`
+  track on the column (380ms per growth, `composite: 'add'`); off-tail reveal is a per-row
+  `clip-path` (320ms). Neither path writes row height, margin or mask, or reads layout per frame.
+  The older critically damped JS follower remains only as a fallback outside the active reveal
+  ledger; it is never stacked with a Reserve track and no longer handles followed growth that is
+  already in the floor ledger.
 - **Field diagnostics cost nothing by default.** The 100ms send sampler, per-batch reason arrays,
   ring buffer, synchronous storage write and window error listeners are all opt-in. A normal send
   installs none of them, and `smoke-apply` no longer waits on an orphaned 1.2s diagnostic timer.
   For isolated debugging set `localStorage.setItem('dsh-better-ui-motion.debug','1')`, reload, and
   remove it afterwards. `__dsmPerf.enable()` remains a separate timing sampler.
-- **One read pass, then writes.** `stageTick` reads every due dirty row's `scrollHeight` before
-  writing any height, gap or mask. The 80ms measurement budget, whole-pixel writes, synchronous
-  first clamp, `max-height` ownership and rAF pause during hold are unchanged.
+- **Zero layout writes on live rows.** The old `stageTick` read-before-write pass, 80ms
+  re-measure, max-height clamp and fade mask are gone. `onFlowLagLayout` reads the floor once after
+  layout and hands its delta to a microtask batcher; the callback writes no style itself.
 - **Section gating and ownership.** The model menu follows the master/model switches rather than
   the chat zone; label swaps, the arriving send CTA, right-hand panel, and the waiting hint's height
   opening respect the master or reduced-motion state and belong to engines that can cancel them.
@@ -471,29 +414,32 @@ real part of this plugin and can be checked numerically or against recorded fram
 
 Animation is easy; not jittering, not stuttering and not fighting the user is the hard part:
 
-1. **Layout reads and writes are separated.** One batch reads every measurement, then writes; the
-   growth phase advances every frame, writes only changed whole pixels, and re-measures on an 80ms
-   throttle. All due measurements are taken before the write loop. A send that used to
-   queue 160 candidates at 40ms per frame now forces at most one layout per admission batch.
-2. **No new layout is created.** The row stage animates `max-height` and crops with a mask; margins,
-   sticky positioning and the host's layout stay identical. The send timeline no longer contains a
-   single per-frame rectangle read either: the draft clone, the card collapse and the bridge spacer
-   share one 200ms curve, and every motion is a `translate`/`height` animation.
-3. **Measuring never lifts the clamp.** `scrollHeight` is read while the row is still clamped, so
-   the transcript never grows for a frame and scroll readers never get bounced.
-4. **Animations have owners and verify identity.** One animation per element; finish and cancel both
-   check identity; the start state lives inside the animation, so a React re-render cannot replay or
-   freeze it.
-5. **Events, not layout polling.** Viewport pinning reacts to the host's `scroll` event; when nobody
-   scrolls, that path costs nothing.
-6. **Never fight the reader.** Auto-follow only when already at the bottom; wheel, touch and manual
-   scrolling cancel it immediately.
-7. **The follow is a visual layer, and it gives the host back.** It only exists during a live
-   turn and only shifts the flow's `translate`, never the real `scrollTop`; the send bridge and
-   back-to-bottom write natively and are never shifted twice; at turn end the offset and
-   listeners are removed and the host is untouched.
-8. **Designed to degrade.** WAAPI/ResizeObserver/rAF/matchMedia are probed before any listener;
-   a renamed host selector turns into "no animation", never a broken layout; retries are capped.
+1. **Live rows no longer create layout.** The host lays each row out once at its natural size;
+   the plugin writes compositor animation only. Followed growth uses additive `transform`,
+   off-tail reveal uses `clip-path`; no `height`/`max-height`/`margin` and no `mask-image`, so the
+   common "relayout the whole column every frame" wobble cannot occur.
+2. **One ledger, additive only.** Floor growth enters one ResizeObserver ledger; each growth
+   appends an independently decaying track and never cancels or restarts a running one. While a
+   slow React commit holds the main thread, motion already handed to the compositor keeps going.
+   Wheel, touch, hidden document, session switch and dispose release everything together.
+3. **Tail and off-tail are two explicit paths.** The column is translated only while the host is
+   actually following the tail (`data-chat-following-tail` and at the floor). Otherwise only the new
+   row clips itself in. The plugin never moves old content the reader is looking at, and never
+   uses a short conversation's column as a scroll canvas.
+4. **Animations have owners and verify identity.** Every track removes itself on finish/cancel;
+   `will-change` stays on the column only while tracks run and is cleared with the last one. Start
+   states live inside animations, so a React re-render cannot replay or freeze them.
+5. **Event-driven, no layout polling.** Growth comes from real floor changes reported by
+   ResizeObserver. Gestures and send viewport claims exit the reveal path immediately; an idle
+   chat runs no frame loop and reads no layout.
+6. **Never fight the reader.** Scrolling up, wheel/touch/pointer and keyboard paging release
+   automatic behavior immediately; send scrolling and back-to-bottom still follow the user setting.
+7. **The follow is a visual layer, returned at turn end.** Followed offsets exist only on the
+   compositor and never change real `scrollTop` or host following state. Turn end, switch and
+   dispose remove every transform, animation and observer.
+8. **Designed to degrade.** WAAPI/additive/ResizeObserver/rAF/matchMedia are probed before any
+   listener; a renamed host selector becomes "no reveal", never a broken layout or thrown error;
+   retries are capped.
 
 ---
 
@@ -504,7 +450,7 @@ Animation is easy; not jittering, not stuttering and not fighting the user is th
 Open **Plugins → Add plugin** and paste this line into "Package name or address":
 
 ```
-https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.3/dsh-better-ui-motion-1.3.3.tgz
+https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.4/dsh-better-ui-motion-1.3.4.tgz
 ```
 
 That downloads the roughly 1.2 MB prebuilt package instead of cloning the repository. Pasting the repository
@@ -514,8 +460,8 @@ repository, icons and docs included, and is noticeably slower.
 Fully quit and restart DSH (a page refresh is not enough). On the first start the console shows:
 
 ```
-[dsh-better-ui-motion] v1.3.3 module evaluated
-[dsh-better-ui-motion] v1.3.3 active (19 controllers)
+[dsh-better-ui-motion] v1.3.4 module evaluated
+[dsh-better-ui-motion] v1.3.4 active (19 controllers)
 ```
 
 ### 2. Plugin market
@@ -530,14 +476,14 @@ Search for `dsh-better-UI&Motion` or `dsh-better-ui-motion` in the DeepSeek Harn
 ### 3. Command line (cmd / PowerShell only)
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.3/dsh-better-ui-motion-1.3.3.tgz
+dsh plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.4/dsh-better-ui-motion-1.3.4.tgz
 ```
 
 Git Bash and other MSYS shells do not resolve an extensionless `dsh` through `PATHEXT`, so they need
 the extension:
 
 ```bash
-dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.3/dsh-better-ui-motion-1.3.3.tgz
+dsh.cmd plugin --profile desktop add https://github.com/GGbond553/dsh-better-UI-Motion/releases/download/v1.3.4/dsh-better-ui-motion-1.3.4.tgz
 ```
 
 The four ways this looks broken when it is not:
@@ -650,51 +596,14 @@ Every question you send — the bubble the host tags with `data-message-bubble` 
 
 ## Performance
 
-- **Long-context send/streaming optimization:** on long transcripts (measured on 76 turns / 313 rows / ~243k px of scroll content), a live send/turn automatically applies `content-visibility:auto` to **offscreen historical rows** (staged rows excluded; short chats and normal history browsing stay untouched). The assistant row that is actively streaming takes its natural layout **once** and reveals through Reserve & Lag: ResizeObserver supplies height deltas only, and both the 320ms cosine entrance and the calibrated 660ms growth become **one compositor `linear()` translate track** — no per-frame `max-height`/`margin-top` writes, no 80ms `scrollHeight` polling and no per-frame host ResizeObserver/ScrollFollow relayout. Once the answer row covers the viewport, the reveal translate moves from the whole `.column` onto **that row only** (a ~3k px layer instead of the 200k px column), so offscreen rows drop out of its intersection/paint path; a temporary `will-change: transform` is removed with the animation. Other rows, history sends, motion-off and reduced-motion keep the legacy clamp path; without WAAPI/`linear()` the existing rAF reveal remains as fallback.
-- The persistent root flow observer is `childList`-only; a temporary `characterData` observer exists only while a legacy clamped row is growing, and Reserve rows are driven solely by ResizeObserver, so streaming tokens no longer trigger document-wide observation callbacks.
-- **Measured in isolated real DSH Web 0.3.0-rc.4** (1440×900, headless Edge uncapped with `--disable-frame-rate-limit --disable-gpu-vsync`, no trace/profile overhead; 76-turn fixture, 243,344px scroll height):
-  - Previous baseline (43 turns / 178 rows / 138k px): streaming **26.8fps**, whole post-send **37.1fps**.
-  - Final optimized build (313 rows / 243k px — a larger transcript than the baseline): streaming **328.6fps average**, frame gaps **p50 1.2ms / p95 15.7ms / p99 17.1ms**; 133 of 652 frames exceeded 3.33ms, 13 exceeded 16.7ms, max 115.6ms; the 300–1000ms window averaged **283.8fps**; first-token wait 112fps and the host commit window about 38fps.
-  - **Host-floor control** (all plugin motion off plus the same lazy offscreen rows, 289 rows): streaming still averages **424.5fps**, with 126 of 844 frames over 3.33ms and a ~95ms host long task. Even with zero plugin animation the host itself stalls 15–100ms on send commit, first token and per-chunk Markdown commits. Thus **“steady streaming ≥300fps average” is reached, while “zero dropped frames at every instant including host commits” is not achievable by the plugin alone**. The panel is 240/259Hz; 300fps is an uncapped render-loop capability metric, not a presentable refresh rate.
-  - Backend independence: the long 145-chunk / 3459-character reply (~2.77s) completed in the local mock; **143 WebSocket data frames arrived during frontend rAF gaps >50ms** — the backend process and network were not blocked by frontend animation. Frontend stalls are browser main-thread/render work, not serialized backend requests.
-- **Real-Web measurements (isolated DSH Web 0.3.0-rc.4):** CDP screencast during the
-  default send runs at about **59.8 fps** with a max painted-frame gap of about **33 ms**. rAF
-  sampling and a Chrome trace still show host-side stalls of about **80–130 ms** in the send
-  commit, at the same magnitude with **all plugin motion off**; they are the host/software-render
-  baseline, not a new animation class. The plugin removed whole-subtree overlay scans on the send
-  commit, the composer RO feedback loop and the unnecessary queued-send bridge; the longest
-  text-growth clip stall fell from 766ms to about 49ms. Raw traces and per-agent reports stay in
-  the local ignored `Video/qa/motion-lab/` tree; headless software-raster rAF numbers are not
-  presented as real-device FPS.
-- The smooth follow runs only inside a live turn: one rAF, an analytic critically damped follower
-  (ω=22.22 rad/s, same mean lag as τ=90ms), no layout reads. Displacement and velocity stay
-  continuous, duplicate whole-pixel writes are skipped, and turn end clears both states before
-  handing the viewport back.
-- The plugin's own growth/fold animations use WAAPI or compositor layers with read-before-write event paths; the long-transcript offscreen-row lazy mode exists only while `data-dsm-lazy-live` is active and is cleared on session switch, turn completion or motion/reduced gate changes. Compositor reveal tracks are cancelled on detach, gestures, switches or motion gates, removing `transform` and `will-change` from both the column and the active row.
-- **A normal send pays no diagnostics.** No 100ms sampler interval, no per-batch reason arrays, no
-  synchronous `localStorage` write; those run only with the explicit debug flag. `stageTick` reads
-  all due height measurements before its write loop.
-- Overlay entrances are travel/scale only, never opacity through a glass ancestor; exit clones
-  are capped at 600 nodes / media / glass; an entrance yields to a host animation and does not
-  replay the same surface within 500ms.
-- Most remaining long frames (80–130ms here) come from the host's commit/re-render and full-page
-  layout, not from animation: motion fully on and fully off show the same stall distribution.
-  Read/write separation, throttling and event-driven pinning keep the plugin's forced-layout count
-  minimal.
-- The send path is written to force **zero** layouts: the draft clone follows the card with a
-  same-curve `translate` animation (it used to read two rectangles per frame, i.e. two forced layouts
-  per frame for 280ms), the card observer uses its own `ResizeObserver` record instead of re-reading
-  the box, the scroll handler stops recomputing "am I at the bottom" while a collapse owns the
-  viewport, and the bridge spacer rides the same clock instead of being written from the observer
-  every frame.
-- The built-in sampler is off by default. Run `__dsmPerf.enable()` in the console, send a message,
-  and read the timing table, layout-read counts, long-frame attribution and decision trace.
-  `__dsmPerf.flush()` prints on demand; `__dsmPerf.disable()` stops it.
-- The field decision ring (`dsh-better-ui-motion.diagnostic`) is a separate opt-in tool. In an
-  isolated debugging session run `localStorage.setItem('dsh-better-ui-motion.debug','1')` and
-  reload; remove the key afterwards. Do not leave collection running in a private conversation.
-
----
+- **Natural live layout + compositor reveal.** Long conversations (measured at 77 turns / >300 rows) enable `content-visibility:auto` for offscreen history rows only during a live send/turn, after one batch seeds their real `contain-intrinsic-size`, so toggling the layer never collapses height. New rows and streaming answers no longer write `max-height`/`margin-top` or read row heights per frame: followed growth is additive `transform` on the flow column (380ms per growth, appended without restarting running tracks); off-tail reveal is a 320ms per-row `clip-path`.
+- **Before/after measurement** (same isolated real DSH Web, long transcript): row `style` writes over one followed send dropped from **244 writes across 38 distinct timestamps, continuing up to 9.2s into the turn**, to **96 writes all in one 22ms batch** (only the one-off lazy `contain-intrinsic-size` seed; zero `max-height`/`margin-top`, zero per-frame writes). During streaming, ResizeObserver only appends real floor growth as compositor tracks; peak concurrency in the sample was 15 tracks on the column, with zero row layout writes and `pageerror` 0 in the isolated run.
+- **Follow and bounds:** on a followed send, the host scroll advance and column transform apply on the same frame while old rows stay at the same position. Sending off-tail no longer produces the old 249px overshoot. Scrolling up 420px during streaming while waiting for a new row: old rows move **0px per frame** and column transform stays `none`. Hidden documents, wheel/pointer, smooth/keep send claims append nothing; gestures and dispose cancel every track and restore `will-change`.
+- **Host commits still stall:** in the isolated runtime, the React commit of a send brings a 60–100ms main-thread task even with all plugin motion off; that is the host/render baseline, not added animation. Because additive tracks are compositor animations, reveal motion already started is not frozen by that stall and caught up in one frame. Real `scrollHeight`, `followingTail` and virtualizer state remain owned by the host's real scroll position; the plugin adds only visual offset.
+- **Lazy lifecycle:** auto lazy rows stay limited to long live conversations (≥48 direct flow children), seeded before enabling; switch, disable and dispose clear `contain-intrinsic-size` and `data-dsm-lazy-size`.
+- **Overlays and disclosures:** disclosures 340/260ms, the send ghost 380ms and composer collapse 200ms remain independent WAAPI timelines owned by their controllers; they do not share observers with live-row reveal. Exit clones cap at 600 nodes/media/glass; an entrance yields to a host animation and does not replay within 500ms on the same surface.
+- **Zero default diagnostics:** no 100ms sampler interval, no per-batch reason arrays, no `localStorage` writes unless `dsh-better-ui-motion.debug` is explicitly set. `__dsmPerf` remains a separate opt-in sampler.
+- The glass, model menu, disclosure, dock/todo and scrollbar paths remain event-driven with separated reads/writes; `scripts/motion-hygiene.cjs` plus isolated frame captures guard the remaining invariants.
 
 ## Compatibility and fallback
 
@@ -756,8 +665,8 @@ Every question you send — the bubble the host tags with `data-message-bubble` 
   values and do not scale with Motion strength; the other tokens scale with `--dsm-scale`.
 - No opacity entrance on a glass ancestor: opacity below 1 disables `backdrop-filter`, so rows,
   overlays and the session switch animate travel/scale only.
-- A row's entrance is horizontal-only (6px). The vertical axis belongs to the growth curve; stacking
-  both is what reads as a bounce.
+- A row's 220ms settle is horizontal-only (6px). Vertical reveal belongs solely to followed
+  additive tracks or the off-tail clip; stacking them is what used to read as a bounce.
 - Drilling into a plugin-owned `detail` pane inside the model dropdown (for example "Agent Teams")
   leaves **no "back" control**; only `Escape` / `Shift+Tab` return to the root menu. That is a gap in
   the host's pane API — `ModelMenuControls` exposes `locked` / `dismiss` / `reportFailure` and no
@@ -788,9 +697,9 @@ thing arrives, opens, folds and follows. A theme decides what the app looks like
 it moves.
 
 **Does it slow DeepSeek Harness down?**
-Measured at **≤0.3ms** per callback, with a full turn's batching in the region of 1ms. Height writes
-are rounded to whole pixels and skipped when the rounding did not change, and long transcripts are
-never re-laid-out per frame (row measurement is throttled to 80ms, the floor comparison to 250ms).
+Live rows no longer write height or margin: at a followed tail each floor change appends one
+compositor track, and away from the tail the column is not moved at all. Floor comparisons are
+sampled at 250ms, and long-transcript lazy rows are seeded once before the layer turns on.
 
 **Which versions are supported?**
 DSH **0.3.x and 0.4.x**, declared as `engines.dsh: "^0.3.0-rc.1 || ^0.4.0-alpha.1"`: the 0.3 line
@@ -813,7 +722,7 @@ mid-animation clears the inline heights, masks and rims it owned, and the app re
 Check in order: ① the OS "reduce motion" setting (the plugin degrades to the static look);
 ② the master or per-surface switch; ③ a host upgrade that moved an anchor (the UI works, nothing
 moves — please open an issue with your DSH version); ④ another bundle replaced the plugin
-(the console should say `[dsh-better-ui-motion] v1.3.3 active (19 controllers)`; no line means it
+(the console should say `[dsh-better-ui-motion] v1.3.4 active (19 controllers)`; no line means it
 is not loaded).
 
 **The glass looks blurry on Windows?**
@@ -847,10 +756,10 @@ sits alongside them:
 | `scripts/smoke-apply.cjs` | All 19 controllers install and dispose, without touching a missing API |
 | `scripts/session-switch.cjs` | A session switch starts its entrance **inside the committing callback**, and never replays |
 | `scripts/settings-render.cjs` | No checkboxes; 8 switches and 4 sliders, group headings and a `0fr/1fr` panel; out-of-range / off-step values clamped and snapped; dependent controls disabled; restore defaults; unmount flush; cross-window `storage` sync |
-| `scripts/row-stage.cjs` | An empty row stays at 0px; once filled it grows `0,1,2,4,…,38` monotonically to its content height |
+| `scripts/row-stage.cjs` | Live-row natural-layout contract: no height/margin writes; additive tracks at a followed tail, in-place clip otherwise; the flow observer chooses one owner before paint |
 | `scripts/send-view.cjs` | The instant jump is refused and eased instead; `keep` does not move; a send always ends on the floor; an IME Enter during composition, legacy 229 or the `compositionend` tail never plays the send ghost, while a real Enter after the tail still does; the real editor is never hidden (focus stays), the card carries the ghost marker, the first input/composition/pointer reclaims the ghost without disturbing the reservation, and a bare modifier does not cancel it |
 | `scripts/motion-physics.cjs` | Closed-form spring rest/overshoot/undershoot/timing, and the critically damped follower's zero initial velocity, no overshoot and velocity continuity across stacked steps (pure math, not a browser performance measurement) |
-| `scripts/motion-hygiene.cjs` | Diagnostics disabled by default leave no storage writes or timers; composer glass pins its layers against stylesheet injection order, the IME guard covers flags, legacy keyCode, the closing tail and stale focusout; source-level gating and measurement-order invariants, tail-only disclosure pin lifetime/capture gesture/keyboard release, live-state reversal handoff, long-live lazy size-first/only-preseeded-rows/fast-path/380ms ghost clock (not a browser substitute) |
+| `scripts/motion-hygiene.cjs` | Diagnostics disabled by default leave no storage writes or timers; composer glass pins its layers against stylesheet injection order, the IME guard covers flags, legacy keyCode, closing tail and stale focusout; tail-only disclosure pin lifetime/capture gesture/keyboard release, live-state reversal handoff, long-live lazy size-first/only-preseeded-rows, natural live-row layout with additive reveal tracks (not a browser substitute) |
 | `scripts/version-audit.cjs` | Version audit: every plugin version token in public text files must equal `package.json`; the two `client.js` boot lines, both README install URLs and console samples, and the newest CHANGELOG entry must all name the current version; old numbers are allowed only in CHANGELOG history |
 
 The numbers in this document came from measuring the real app frame by frame (a 60fps screen
@@ -878,7 +787,7 @@ node --check client.js          # syntax
 node scripts/smoke-apply.cjs    # DOM shim smoke test; expect SMOKE_OK effects: 19 disposers: 19
 node scripts/session-switch.cjs # session-switch ordering; expect SESSION_SWITCH_OK plays: 4
 node scripts/settings-render.cjs # settings page shape; expect SETTINGS_OK switches: 8
-node scripts/row-stage.cjs      # row entrance, frame by frame; expect ROW_STAGE_OK first: 0 sliver: 0
+node scripts/row-stage.cjs      # natural-layout/additive reveal contract; expect ROW_STAGE_OK ...
 node scripts/send-view.cjs      # viewport on send; expect SEND_VIEW_OK ...
 node scripts/motion-physics.cjs # analytic spring/follower checks; expect MOTION_PHYSICS_OK ...
 node scripts/motion-hygiene.cjs # zero-cost default diagnostics and invariants; expect MOTION_HYGIENE_OK ...
@@ -892,7 +801,7 @@ files); `index.js` is an empty Host half. The stylesheet lives in `§0`; control
 
 After a change, the safest check is a real DSH with a **full quit and restart**. When the plugin is
 installed with `link:` a window reload also re-reads `client.js` from disk (the
-`v1.3.3 module evaluated` line appears again in the console); a copy installed from GitHub or the
+`v1.3.4 module evaluated` line appears again in the console); a copy installed from GitHub or the
 market has to be reinstalled to change version.
 
 ---

@@ -638,51 +638,11 @@ html[data-dsm-glass='off'] div[data-phase]:has(header[data-window-drag]) header[
     0 6px 18px -12px rgba(0, 0, 0, 0.45);
 }
 
-/* Staged playback: the element is the box.  keeps the box
-   unscrollable and scrollbar-free while scrollHeight still reports the full
-   laid-out content; the mask band is driven by --dsm-stage-fade (px), which
-   the controller ramps in over 150ms and retires over 220ms once the box has
-   reached its content height. */
-/* Clip with a mask, never with overflow: the stage must not create a block
-   formatting context. An overflow value other than visible stops the element's
-   children from collapsing their top margin through it, so the box measures
-   differently while staged and every removal of the attribute would shift the
-   row by that margin — the jump this avoids. A mask that covers exactly the
-   border box (no-repeat, 100% 100%) clips the same way without touching
-   layout. */
 /* Visual follow: the host keeps the real scroll at the tail, this layer
    shifts the rows/column down by the distance just scrolled and eases it
    back to zero. Used only when the flow itself has no box (display:contents). */
 [data-dsm-flow-glide] > * {
   translate: 0 var(--dsm-flow-glide, 0px);
-}
-
-[data-dsm-staged] {
-  /* The clamp is a max-height, so only the border box is held. A flex item's
-     automatic minimum size is content-based; without this it could floor the
-     row back to its content height and defeat the clamp entirely. */
-  min-height: 0;
-  /* The row's flow gap is a margin-top, and the host transitions it over 160ms
-     while a turn is live. The controller writes that margin every pass, so the
-     transition has to be off or every frame of the growth is re-smoothed into a
-     160ms lag — the drift that reads as the transcript moving on its own. */
-  transition: none !important;
-}
-
-[data-dsm-reserve] {
-  transition: none !important;
-}
-
-/* The bottom fade band is attached only while the band is actually painted.
-   A permanent mask forced every growth/measurement frame to re-evaluate and
-   repaint the mask; at zero band the gradient is a no-op visually. */
-[data-dsm-staged][data-dsm-stage-band] {
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--dsm-stage-fade, 0px)), transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--dsm-stage-fade, 0px)), transparent 100%);
-  -webkit-mask-repeat: no-repeat;
-  mask-repeat: no-repeat;
-  -webkit-mask-size: 100% 100%;
-  mask-size: 100% 100%;
 }
 
 /* The draft has no scrollbar at all until it actually overflows its height
@@ -812,10 +772,9 @@ html[data-dsm-chat='off'] [data-dsm-first-token] {
    paint for the many offscreen rows, so the per-commit cost no longer grows
    with the whole transcript. Only rows that were pre-sized by the controller
    ([data-dsm-lazy-size]) join auto mode: rows landing during the turn keep
-   their real layout so the stage measures their actual height (a brand-new
-   tail row would otherwise report the 140px placeholder), and staged rows are
-   excluded because the stage measures their own clamped geometry. The
-   explicit setting still turns it on for every row at all times. */
+   their real layout (a brand-new tail row would otherwise report the 140px
+   placeholder). The explicit setting still turns it on for every row at all
+   times. */
 html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-step-process-content]) > :is(
     [data-chat-flow-kind],
     [data-chat-group-key]
@@ -823,7 +782,7 @@ html[data-dsm-lazy-rows='on'] :is([data-slot="conversation.chat.flow"], [data-st
 html[data-dsm-lazy-live='on'] :is([data-slot="conversation.chat.flow"], [data-step-process-content]) > :is(
     [data-chat-flow-kind],
     [data-chat-group-key]
-  )[data-dsm-lazy-size]:not([data-dsm-staged]) {
+  )[data-dsm-lazy-size] {
   content-visibility: auto;
   contain-intrinsic-size: auto 140px;
 }
@@ -1051,8 +1010,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
   [data-dsm-settings] *,
   [data-dsm-settings]::before,
   [data-dsm-settings]::after,
-  [data-phase] header[data-window-drag],
-  [data-slot="conversation.chat.flow"] [data-dsm-staged] {
+  [data-phase] header[data-window-drag] {
     transition: none !important;
     animation: none !important;
   }
@@ -1735,7 +1693,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
     // the page is actually running when a stale tab keeps 404ing the newer
     // revision.
     try {
-      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.3 module evaluated')
+      console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.4 module evaluated')
       if (PERF.on) {
         console.info('%c[dsm-perf]', 'color:#00a3a3;font-weight:600',
           'sampling is ON — one turn is captured from the send until the reply ends')
@@ -1834,17 +1792,6 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
     const viewportHold = { until: 0 }
     const holdViewport = ms => { viewportHold.until = Math.max(viewportHold.until, performance.now() + ms) }
     const viewportHeld = () => performance.now() < viewportHold.until
-    /**
-     * The first-token placeholder animates its own height/margins while it
-     * collapses under a newly arrived reasoning row. Its host scroll follow is
-     * already cancelled by the shrink itself; feeding that same delta into the
-     * live follower/reserve folds would move the reasoning row down by the
-     * hint's height before easing it back — the visible "thinking row jumps
-     * once" when a reasoning block starts. The hint controller stamps this
-     * window so the follower leaves those own layout frames alone.
-     */
-    const hintLayoutMotion = { until: 0 }
-
     const reducedMotionQuery = () => (typeof matchMedia === 'function'
       ? matchMedia('(prefers-reduced-motion: reduce)')
       : null)
@@ -4814,10 +4761,10 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
 
     /**
      * Event-driven composer transitions: new-line height easing on input and
-     * Enter, a ghost of the outgoing text on send, and an entrance for rows
-     * added to the chat flow. Listens on input events instead of relying on a
-     * ResizeObserver, so growth animations fire even when layout observation
-     * is missed.
+     * Enter, a ghost of the outgoing text on send, and a natural-layout
+     * entrance for rows added to the chat flow. Live rows are revealed by
+     * additive compositor lag at the tail or by an in-place clip otherwise;
+     * no frame rewrites their height or gap.
      * @returns disposer removing listeners and observers.
      */
     function installSendTransitions() {
@@ -4833,7 +4780,6 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       const ime = createImeGuard()
       let flowObserver = null
       let flowRecordsHandler = null
-      let stageCharObserver = null
       let gateObserver = null
       let onReduceChange = null
       let flowFrame = 0
@@ -4846,6 +4792,14 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       const enteredRows = new WeakSet()
 
       function card() { return document.querySelector('[data-composer-card]') }
+
+      /**
+       * The composer collapse: one duration and one curve shared by the draft
+       * scrollport, the bridge spacer and the send ghost, so they move as one
+       * box. The gentler start matches the host's busy commit frame.
+       */
+      const COLLAPSE_MS = 200
+      const COLLAPSE_EASE = 'cubic-bezier(0.33, 0.7, 0.25, 1)'
 
       /* ------------------------------------------------------------------ *
        * Send flow bridge.
@@ -4873,681 +4827,6 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
        * viewport pin and the settling glide only happen when the reader was at
        * the floor, so sending from history leaves the view exactly where it was.
        * ------------------------------------------------------------------ */
-      /* ------------------------------------------------------------------ *
-       * Row stage (the "outer box" playback).
-       *
-       * When a live turn adds DOM, the element enters at zero height and grows
-       * to its laid-out size with the same catch-up law the text blocks use.
-       * The inside is laid out normally the whole time, so every measurement
-       * (markdown reflow, tool output, images) is already final when playback
-       * starts, and nothing below the element moves while it plays.
-       *
-       * The element itself is the box: the host and this bundle both select
-       * rows as direct children (`[data-slot=flow] > [data-chat-flow-kind]`),
-       * so an extra wrapper would break layout and grouping. Height is the box.
-       *
-       * The bottom edge carries a fade that is animated, not set once:
-       *   - a 25px band appears over 150ms while the content grows;
-       *   - it is only used when the element is taller than 100px, so small
-       *     rows simply appear;
-       *   - once the height matches the content the band shrinks to zero over
-       *     220ms, hugging the bottom, and only then are the inline styles
-       *     removed. Nothing outlives the playback, and a teardown mid-flight
-       *     clears the same styles without touching the DOM.
-       * ------------------------------------------------------------------ */
-      const stage = {
-        /** @type {Map<Element, { total: number, revealed: number, phase: 'grow'|'hold'|'fade', fade: number, fadeFrom: number, fadeAt: number, fadeOn: boolean }>} */
-        items: new Map(),
-        frame: 0,
-        lastTs: 0,
-        /** Bridge spacer still owed to the element that is growing. */
-        owed: null,
-        /** Staged elements whose content changed since the last measurement. */
-        dirty: new Set(),
-        /** Candidates waiting for the next batch pass. */
-        queued: new Set(),
-        /** Candidates that arrived as a tail append of the current turn. */
-        tail: new Set(),
-      }
-
-      /** How long a send gesture counts as "this row is ours" for the stage. */
-      const SEND_WINDOW_MS = 4000
-
-      /** Throttles the "not live" log line; the host can re-render in bursts. */
-      let lastSkipDiag = 0
-
-      const STAGE_TAU = 110
-      const STAGE_MIN_RATE = 0.12
-      const STAGE_SNAP = 0.4
-      /**
-       * How long a row takes to grow from zero the first time it is painted.
-       *
-       * Not scaled by the motion setting: the stage is the one controller whose
-       * length is also the length of the host's own follow, and a row that
-       * outlives its follow leaves the transcript parked mid-growth.
-       */
-      const STAGE_ENTER_MS = 320
-      /** Height of the bottom fade band. */
-      const STAGE_FADE_PX = 25
-      /** Below this box height the fade is not worth painting. */
-      const STAGE_FADE_MIN = 100
-      /** Intro ramp of the band. */
-      const STAGE_FADE_IN = 150
-      /** Outro of the band once the box reached its content height. */
-      const STAGE_FADE_OUT = 220
-      /** A held row releases itself if the host never clears its live markers. */
-      const STAGE_HOLD_MAX = 120000
-
-      /**
-       * The composer collapse. One duration and one curve, shared by the draft
-       * scrollport, the bridge spacer and the send ghost: three elements that
-       * have to move as one box.
-       */
-      const COLLAPSE_MS = 200
-      // The send moment runs on a busy main thread: the host commit just
-      // rebuilt the turn. A steep start (the old .22,1,.36,1 curve was 59%
-      // done by the second painted frame) turned the 200ms collapse and lift
-      // into a one-to-three-frame snap. Spread the movement over the middle of
-      // the duration: 18% at 16ms, 39% at 33ms, 59% at 50ms, 86% at 100ms.
-      // Ghost lift, wrapper drift, port collapse and spacer share this curve.
-      const COLLAPSE_EASE = 'cubic-bezier(0.33, 0.7, 0.25, 1)'
-
-      const STAGED = 'data-dsm-staged'
-
-      /**
-       * When the stage last wrote a row height.
-       *
-       * The host follows every content resize, so a growth write produces a
-       * scroll delta of our own making. The live-follow glide must not treat
-       * that as a jump to mask — see `onGlideScroll`.
-       */
-      let stageWroteAt = 0
-      /** Scroll height captured at a long-live multi-line send, before the host commit. */
-      let sendLazyBaseline = 0
-
-      function stageFade(element, px) {
-        // The band saturates after ~150ms and is pinned at 0 through the hold
-        // phase, so most passes would re-write the same custom property and
-        // invalidate style for nothing. Reading an inline property costs no
-        // layout, so the comparison is free.
-        const value = `${Math.max(0, px).toFixed(2)}px`
-        if (element.style.getPropertyValue('--dsm-stage-fade') === value) return
-        if (px > 0.05) {
-          if (!element.hasAttribute('data-dsm-stage-band')) element.setAttribute('data-dsm-stage-band', '')
-        } else if (element.hasAttribute('data-dsm-stage-band')) {
-          element.removeAttribute('data-dsm-stage-band')
-        }
-        element.style.setProperty('--dsm-stage-fade', value)
-      }
-
-      function stageEnd(element) {
-        PERF.trace('stage.end', '')
-        const ended = stage.items.get(element)
-        if (ended !== undefined && DIAG.enabled) diagPush('stage.end', { t: Math.round(ended.total), r: Math.round(ended.revealed) })
-        stage.items.delete(element)
-        if (stage.items.size === 0) setStageCharacterData(false)
-        stage.dirty.delete(element)
-        stage.queued.delete(element)
-        stage.tail.delete(element)
-        // The gap was released at its natural value before this point; the
-        // inline copy goes so the host's own rule owns it again. Dropped while
-        // the marker (and with it `transition: none`) is still on the row, so no
-        // transition can start on the way out.
-        element.style.removeProperty('margin-top')
-        element.style.removeProperty('max-height')
-        element.removeAttribute(STAGED)
-        element.removeAttribute('data-dsm-stage-band')
-        // `height` is never written by this controller: the host's own fold
-        // batch owns it inline on a row (`height`/`margin-top`/`opacity`), so
-        // clearing it here would strand a fold that is mid-flight.
-        element.style.removeProperty('--dsm-stage-fade')
-        if (stage.owed !== null && stage.owed.element === element) {
-          // The element finished before it could pay the bridge back; release
-          // what is left exactly as a residual would be released.
-          if (stage.owed.spacer.isConnected) stage.owed.spacer.style.height = `${stage.owed.remaining.toFixed(2)}px`
-          releaseResidual = stage.owed.spacer
-          stage.owed = null
-        }
-      }
-
-      /**
-       * Release every held row (all of them at turn end, or the older ones when
-       * a newer row starts). "Released" only means the row is no longer the
-       * tail: it keeps its clamp and its growth pass until it has actually
-       * reached its content height, so dropping the clamp can never move it.
-       */
-      function releaseHeld(except) {
-        let changed = false
-        for (const [element, item] of stage.items) {
-          if (item.phase !== 'hold' || item.released || element === except) continue
-          // `item.fade` still holds whatever the growth pass last ramped the
-          // band to, and the hold branch pins the band at 0 without resetting
-          // it. Starting the retire animation from that stale value painted a
-          // 25px transparent strip across the bottom of a row that had none,
-          // then faded it back in over 220ms — the flicker at every new row's
-          // boundary. The band is retired with the stage instead.
-          item.released = true
-          item.fadeOn = false
-          item.fade = 0
-          stageFade(element, 0)
-          changed = true
-        }
-        if (changed) stageEnsure()
-      }
-
-      function stageEnsure() {
-        if (stage.frame !== 0) return
-        stage.frame = requestAnimationFrame(stageTick)
-      }
-
-      /**
-       * Adopt a row that was already streaming before this controller bound to
-       * it (page reload, or switching back into an in-progress conversation).
-       * The row keeps its current height — nothing is replayed from zero — and
-       * enters the same hold/grow loop, so later text keeps animating.
-       */
-      function adoptLiveRow() {
-        if (off() || !turnActive() || stage.items.size > 0) return
-        const flow = boundFlowEl
-        if (flow === null || !flow.isConnected) return
-        let row = null
-        const streaming = flow.querySelectorAll('[data-streaming]')
-        for (const node of streaming) {
-          const candidate = node.closest('[data-chat-flow-kind]')
-          if (candidate !== null && flow.contains(candidate)) row = candidate
-        }
-        if (row === null) {
-          const rows = flow.querySelectorAll('[data-chat-flow-kind]')
-          if (rows.length > 0) row = rows[rows.length - 1]
-        }
-        if (row === null || stage.items.has(row)) return
-        const height = row.getBoundingClientRect().height
-        const total = Math.max(height, row.scrollHeight)
-        // A fresh row is about to play from zero through the queue; adopting
-        // it here would skip that entrance. During a switch window every row
-        // is existing/live content, including a short early streaming row, so
-        // the 80px gate only applies outside that window.
-        const switching = switchAt !== 0 && performance.now() - switchAt < 3000
-        if ((!switching && height < 80) || total < 12) return
-        row.setAttribute(STAGED, '')
-        row.style.maxHeight = `${height.toFixed(2)}px`
-        stageFade(row, 0)
-        // The row is already laid out, gap included: nothing to bring in.
-        const gap = gapOf(row)
-        stage.items.set(row, {
-          total,
-          revealed: height,
-          measuredAt: performance.now(),
-          phase: 'hold',
-          holdAt: performance.now(),
-          // Already laid out at its full height: nothing to enter.
-          entered: true,
-          enterAt: 0,
-          enterFrom: 0,
-          enterTotal: 0,
-          fade: 0,
-          fadeFrom: 0,
-          fadeAt: 0,
-          fadeOn: total > STAGE_FADE_MIN,
-          gap,
-          gapShown: gap,
-          gapKnown: true,
-        })
-        setStageCharacterData(true)
-        PERF.trace('stage.adopt', `${row.getAttribute('data-chat-flow-kind') || 'row'} ${height.toFixed(0)}px`)
-        stageEnsure()
-      }
-
-      function stageTick(now) {
-        stage.frame = 0
-        PERF.frame('stage')
-        const stageDone = PERF.mark('stage:frame')
-        let alive = false
-        try {
-        if (off()) {
-          // The master/chat/reduced switch can change mid-flight. Release the
-          // clamps and stop this loop now instead of finishing the timeline
-          // (or holding the tail) after motion was turned off.
-          stageClearAll()
-          return
-        }
-        const dt = stage.lastTs === 0 ? 16 : Math.min(64, Math.max(0, now - stage.lastTs))
-        stage.lastTs = now
-        // One write per frame, not one per 32ms.
-        //
-        // The 32ms batch halved the layout passes, but the host follows every
-        // content resize, so it turned the follow into a 30Hz staircase: the
-        // transcript advanced in visible steps while the reader was looking at
-        // the tail. The writes are already integer-rounded and skipped when the
-        // value did not change, so a frame that cannot move the box by a whole
-        // pixel costs one string compare and no layout.
-        const stepDt = dt
-        // Read pass: take every due height measurement BEFORE the first style
-        // write below. With two dirty rows (a released held row plus the new
-        // tail) the old in-loop measurement read the second row after writing
-        // the first, forcing a second full layout in the same frame. The
-        // schedule, 80ms budget and clamped scrollHeight read are unchanged;
-        // only their order is now reads-then-writes.
-        let measured = null
-        for (const [element, item] of stage.items) {
-          if (!element.isConnected) continue
-          if (item.phase !== 'grow' && item.phase !== 'hold') continue
-          if (!stage.dirty.has(element) || now - item.measuredAt < 80) continue
-          stage.dirty.delete(element)
-          item.measuredAt = now
-          PERF.read('stage:measure')
-          if (measured === null) measured = new Map()
-          measured.set(element, element.scrollHeight)
-        }
-        for (const [element, item] of stage.items) {
-          if (!element.isConnected) {
-            stageEnd(element)
-            continue
-          }
-          if (item.phase === 'grow' || item.phase === 'hold') {
-            // The target is re-measured only when the element's subtree
-            // actually changed (the flow observer flags it) and at most every
-            // 80ms. Reading layout every frame was the single most expensive
-            // thing in the sampler: one scrollHeight read forces a full layout
-            // of the transcript (~1ms here, 30ms on a long one).
-            if (measured !== null && measured.has(element)) {
-              // Same reasoning as the text blocks: read the content height
-              // through the clamp instead of lifting it. A lifted clamp briefly
-              // makes the transcript taller than what is on screen, and anything
-              // reading the floor in that window scrolls up before the clamp is
-              // restored.
-              const natural = measured.get(element)
-              if (natural > 0 && natural > item.revealed) item.total = natural
-            } else if (stage.dirty.has(element)) {
-              // Too soon to re-measure. Keep the pass alive: a held row has no
-              // other trigger, and dropping the frame here would leave its new
-              // text clipped until the model mutates the DOM again.
-              alive = true
-            }
-            const total = Math.max(item.total, item.revealed)
-            if (!item.fadeOn && total > STAGE_FADE_MIN) item.fadeOn = true
-            // Once the 320ms entrance is complete, hand a live tail row to
-            // Reserve & Lag even while catch-up growth is still pending. The
-            // old clamp is removed now; its unrevealed remainder becomes the
-            // initial compositor lag, so the visible top-anchored slice does
-            // not move at the handoff. Waiting for the clamp to "settle" never
-            // happens during fast streaming (chunks keep it catching up) and
-            // blocked the zero-layout streaming path entirely.
-            const unrevealed = Math.max(0, total - item.revealed)
-            if (item.entered === true && total > 0 && unrevealed > 0.5
-              && reserveTailEligible(element)) {
-              item.revealed = total
-              switchToReserveTail(element, item, unrevealed)
-              continue
-            }
-            // The gap is eased on the same pass as the height, so the row's
-            // whole vertical contribution grows as one motion (see gapOf).
-            // Keep the minimum-rate floor in real time (the old per-frame 0.12
-            // made 120 Hz run twice as fast as 60 Hz).
-            const minRate = 1 - Math.pow(1 - STAGE_MIN_RATE, stepDt / 16.6667)
-            const rate = Math.min(1, Math.max(revealRate(total, stepDt), minRate))
-            const gap = item.gap ?? 0
-            item.gapShown = (item.gapShown ?? 0) + (gap - (item.gapShown ?? 0)) * rate
-            if (Math.abs(gap - item.gapShown) < 0.2) item.gapShown = gap
-            const gapText = `${Math.round(item.gapShown)}px`
-            if (element.style.marginTop !== gapText) element.style.marginTop = gapText
-            if (item.fadeOn) {
-              // The band saturates at 25px within 150ms and then holds for the
-              // rest of the growth. Re-writing the same custom property every
-              // frame invalidated style and repainted the row's mask for the
-              // whole playback; only a change of a whole pixel is a change.
-              const next = Math.min(STAGE_FADE_PX, item.fade + (dt / STAGE_FADE_IN) * STAGE_FADE_PX)
-              if (Math.round(next) !== Math.round(item.fade)) stageFade(element, next)
-              item.fade = next
-            }
-            const pending = total - item.revealed
-            if (pending > STAGE_SNAP) {
-              item.phase = 'grow'
-              // The first growth of a row is an entrance, not a follow. The
-              // catch-up law below is fastest at t=0 (it is an exponential), so
-              // a row that entered it revealed 12% of its height in the very
-              // first painted frame: on the user bubble that was a ~10px slice
-              // of its top edge followed by a slow crawl — a cut, not growth.
-              // An entrance runs one ease-in-out envelope from zero instead, so
-              // its first frames move a fraction of a pixel and the row is never
-              // painted taller than it earned. Every later growth of the same
-              // row (text arriving in a held row) stays on the catch-up law: it
-              // is following content, not entering.
-              if (item.entered !== true) {
-                if (item.enterAt === 0) {
-                  item.enterAt = now
-                  item.enterFrom = item.revealed
-                  item.enterTotal = total
-                }
-                const span = item.enterTotal - item.enterFrom
-                const elapsed = Math.max(0, now - item.enterAt)
-                const progress = Math.min(1, elapsed / STAGE_ENTER_MS)
-                if (span > 0) {
-                  const eased = 0.5 - 0.5 * Math.cos(Math.PI * progress)
-                  const wanted = item.enterFrom + span * eased
-                  if (wanted > item.revealed) item.revealed = Math.min(total, wanted)
-                }
-                if (progress >= 1) {
-                  item.entered = true
-                  item.enterAt = 0
-                }
-              } else {
-                item.revealed = Math.min(total, item.revealed + pending * rate)
-              }
-              // Whole pixels: a fractional clamp re-lays-out the row and
-              // everything under it on half-pixel boundaries every pass, which
-              // is what makes the text shimmer while it grows.
-              const next = `${Math.round(item.revealed)}px`
-              if (element.style.maxHeight !== next) {
-                element.style.maxHeight = next
-                stageWroteAt = now
-              }
-              stagePayOwed(element, item)
-              alive = true
-              continue
-            }
-            // A live row keeps its clamp at the current content height: the
-            // model can still append text to the same row, and releasing now
-            // would make the next paragraph pop. The row stays managed until
-            // the turn ends (or a newer row takes over).
-            if (!item.released && item.entered === true && total > 0
-              && reserveTailEligible(element)) {
-              item.revealed = total
-              item.gapShown = gap
-              switchToReserveTail(element, item)
-              continue
-            }
-            if (!item.released && turnActive() && element.hasAttribute('data-chat-flow-kind')
-              && now - (item.holdAt ?? now) < STAGE_HOLD_MAX) {
-              item.revealed = total
-              item.phase = 'hold'
-              item.holdAt = item.holdAt ?? now
-              const held = `${Math.round(total)}px`
-              if (element.style.maxHeight !== held) {
-                element.style.maxHeight = held
-                stageWroteAt = now
-              }
-              // Only when the band is actually up. A held row is re-pinned on
-              // every frame of an answer, and writing an identical custom
-              // property each time invalidates style — and, because the row is
-              // masked, repaints its mask — for the whole length of the turn.
-              if (item.fade !== 0) {
-                item.fade = 0
-                stageFade(element, 0)
-              }
-              // Let the gap finish converging while held. The old hold branch
-              // stopped the rAF here, leaving e.g. margin-top at 11px instead
-              // of the host's 12px target.
-              const gapTarget = item.gap ?? 0
-              const gapNow = item.gapShown ?? 0
-              if (Math.abs(gapTarget - gapNow) >= 0.2) {
-                item.gapShown = gapNow + (gapTarget - gapNow) * rate
-                const nextGap = `${Math.round(item.gapShown)}px`
-                if (element.style.marginTop !== nextGap) element.style.marginTop = nextGap
-                alive = true
-              } else if (Math.round(gapNow) !== Math.round(gapTarget)) {
-                item.gapShown = gapTarget
-                const nextGap = `${Math.round(gapTarget)}px`
-                if (element.style.marginTop !== nextGap) element.style.marginTop = nextGap
-              }
-              stagePayOwed(element, item)
-              continue
-            }
-            // Do not drop the clamp while a recent text/child mutation has not
-            // been measured yet (80ms throttle). It kept a stale, smaller total
-            // and released the row at that height; once measured, growth
-            // continues from live geometry instead of snapping.
-            if (stage.dirty.has(element)) {
-              alive = true
-              continue
-            }
-            // Reached the content height: release the clamp (auto height is the
-            // same number, so nothing moves) and retire the band.
-            item.revealed = total
-            // Release the gap at its natural value first: dropping the inline
-            // margin must not move the row either.
-            if (item.gapShown !== gap) {
-              item.gapShown = gap
-              element.style.marginTop = `${Math.round(gap)}px`
-            }
-            element.style.removeProperty('max-height')
-            item.phase = 'fade'
-            item.fadeFrom = item.fade
-            item.fadeAt = now
-            stagePayOwed(element, item)
-            alive = true
-            continue
-          }
-          const elapsed = now - item.fadeAt
-          const progress = Math.min(1, elapsed / STAGE_FADE_OUT)
-          const fade = item.fadeFrom * (1 - progress)
-          if (progress >= 1 || fade <= 0.2) {
-            stageEnd(element)
-            continue
-          }
-          stageFade(element, fade)
-          alive = true
-        }
-        if (alive) stage.frame = requestAnimationFrame(stageTick)
-        else stage.lastTs = 0
-        } catch (error) {
-          // A throw inside the playback used to end the frame loop for the rest
-          // of the session while leaving every staged row clamped, which reads
-          // exactly like "the row froze showing its top edge and every later
-          // animation stopped". Release the clamps instead of holding them, and
-          // keep the reason where it can be read afterwards.
-          if (DIAG.enabled) diagPush('stage.threw', {
-            m: String((error && error.message) || error),
-            s: String((error && error.stack) || '').slice(0, 600),
-            items: stage.items.size,
-          })
-          stageClearAll()
-        } finally { stageDone() }
-      }
-
-      /** Keep the content height constant while the bridge spacer is owed. */
-      function stagePayOwed(element, item) {
-        if (stage.owed === null || stage.owed.element !== element) return
-        const remaining = Math.max(0, stage.owed.drop - item.revealed)
-        stage.owed.remaining = remaining
-        if (remaining <= 0.5) {
-          if (stage.owed.spacer.isConnected) stage.owed.spacer.remove()
-          stage.owed = null
-          return
-        }
-        if (stage.owed.spacer.isConnected) {
-          const next = `${Math.round(remaining)}px`
-          if (stage.owed.spacer.style.height !== next) stage.owed.spacer.style.height = next
-        }
-      }
-
-      /** Stop observing the held row; any already-committed reveal lag decays on its own. */
-      function stopReserveTail() {
-        if (reserveTail === null) return
-        const current = reserveTail
-        reserveTail = null
-        try { current.element.removeAttribute('data-dsm-reserve') } catch { /* gone */ }
-        if (current.ownMargin === true) {
-          try { current.element.style.removeProperty('margin-top') } catch { /* gone */ }
-        }
-        try { current.ro.disconnect() } catch { /* already gone */ }
-      }
-
-      /**
-       * Whether the held tail row may switch from a per-frame max-height clamp
-       * to the layout-static Reserve & Lag path. Only at the floor: there the
-       * host follows every committed height with scrollTop and the compositor
-       * translate exactly reproduces the old visible reveal. Off the floor the
-       * content below the growing row would jump, so that path keeps the
-       * existing clamp.
-       */
-      function reserveTailEligible(element) {
-        if (off() || followOff() || document.hidden || glideMode !== 'style') return false
-        if (glideFlow === null || !glideFlow.isConnected || glideBox === null || !glideBox.isConnected) return false
-        if (glideScroller === null || !glideScroller.isConnected || scrollEl !== glideScroller) return false
-        if (bridge !== null || pendingBridge !== null || !turnActive()) return false
-        if (!element.hasAttribute('data-chat-flow-kind') || element.hasAttribute('data-chat-motion')) return false
-        if (glidePointer || performance.now() < glideUserUntil) return false
-        for (let sibling = element.nextElementSibling; sibling !== null; sibling = sibling.nextElementSibling) {
-          if (!sibling.hasAttribute('hidden') && sibling.hasAttribute('data-chat-flow-kind')) return false
-        }
-        return floorOf(glideScroller) - readTop(glideScroller) <= 12
-      }
-
-      /**
-       * Enter Reserve & Lag for a fully revealed held row.
-       *
-       * The row keeps its natural layout. Each later text commit is measured
-       * by a ResizeObserver after layout and before paint; its delta is added
-       * to the single compositor flow translate and then eased out on the same
-       * calibrated reveal law as the old max-height clamp. No per-frame max-
-       * height/margin writes, no forced scrollHeight reads, no repeated
-       * whole-transcript relayout while a long answer streams.
-       */
-      /** Feed one committed height delta into the compositor reveal or its rAF fallback. */
-      function addReserveLag(delta) {
-        if (!(delta > 0.5)) return
-        reserveWroteAt = performance.now()
-        if (animateReserveLag(delta)) return
-        revealLag += delta
-        if (glideFrame === 0) {
-          glideLast = 0
-          glideFrame = requestAnimationFrame(glideStep)
-        }
-      }
-
-      /** Observe the reserve row's natural layout height; no geometry is read in JS. */
-      function beginReserveObservation(element, initialHeight, ownMargin = false) {
-        if (typeof ResizeObserver !== 'function') return null
-        const entryRef = { element, height: initialHeight, ro: null, primed: false, ownMargin }
-        const observer = new ResizeObserver(entries => {
-          if (reserveTail !== entryRef) return
-          const entry = entries[entries.length - 1]
-          let size = 0
-          const box = entry !== undefined ? entry.borderBoxSize : null
-          if (box !== null && box !== undefined) {
-            const first = box[0] ?? box
-            size = typeof first.blockSize === 'number' ? first.blockSize : 0
-          }
-          if (!(size > 0.5) || !Number.isFinite(size)) {
-            try { size = element.getBoundingClientRect().height } catch { return }
-          }
-          maybeSwitchRevealToRow(element)
-          if (!entryRef.primed) {
-            entryRef.primed = true
-            const extra = size - entryRef.height
-            entryRef.height = size
-            if (extra > 0.5) addReserveLag(extra)
-            return
-          }
-          if (off() || followOff() || document.hidden || !element.isConnected
-            || glideFlow === null || !glideFlow.isConnected) {
-            stopReserveTail()
-            return
-          }
-          const delta = size - entryRef.height
-          entryRef.height = size
-          if (!(delta > 0.5)) return
-          PERF.trace('reserve.grow', `+${delta.toFixed(1)}`)
-          addReserveLag(delta)
-        })
-        entryRef.ro = observer
-        reserveTail = entryRef
-        element.setAttribute('data-dsm-reserve', '')
-        try { observer.observe(element, { box: 'border-box' }) } catch { observer.observe(element) }
-        return entryRef
-      }
-
-      function switchToReserveTail(element, item, initialLag = 0) {
-        stopReserveTail()
-        if (reserveTarget !== null) {
-          cancelReserveAnimations()
-          reserveTarget = null
-        }
-        const initial = Math.max(0, item.total)
-        stageEnd(element)
-        if (typeof ResizeObserver !== 'function') return
-        if (initialLag > 0.5) addReserveLag(initialLag)
-        beginReserveObservation(element, initial)
-        PERF.trace('reserve.begin', `${element.getAttribute('data-chat-flow-kind') || 'row'} ${Math.round(initial)}px`)
-      }
-
-      /**
-       * Start the live assistant row directly in the reserve path: natural
-       * layout once, initial lag held on the flow column, then one composited
-       * 320ms cosine reveal. This replaces the per-frame max-height clamp for
-       * the signature answer entrance; other row kinds keep the legacy stage.
-       */
-      function startReserveEntrance(element, total, gap) {
-        stopReserveTail()
-        if (reserveTarget !== null) {
-          cancelReserveAnimations()
-          reserveTarget = null
-        }
-        if (!canAnimateReveal()) return false
-        const initial = Math.max(0, total)
-        const margin = Math.max(0, gap)
-        try {
-          element.style.marginTop = `${margin}px`
-          beginReserveObservation(element, initial, true)
-          if (reserveTail === null) return false
-          const lag = initial + margin
-          // The entrance's own compositor track cancels the host's follow of
-          // this same growth. Mark the scroll as ours before it is dispatched;
-          // without this, onGlideScroll also adds the delta to the live
-          // follower and both compensations stack (the answer pushes the bubble
-          // down by another 40px before the two tracks catch up).
-          reserveWroteAt = performance.now()
-          if (lag > 0.5 && !startEntranceReveal(lag)) {
-            stopReserveTail()
-            return false
-          }
-        } catch {
-          stopReserveTail()
-          return false
-        }
-        PERF.trace('reserve.enter', `${Math.round(initial)}px`)
-        return true
-      }
-
-      /** 320ms eased entrance track on the column (or row once it covers the viewport). */
-      function startEntranceReveal(totalLag) {
-        const target = reserveTarget !== null && reserveTarget.isConnected ? reserveTarget : glideBox
-        if (target === null || !target.isConnected || typeof target.animate !== 'function') return false
-        if (target === glideBox) dropJsGlideForReserve()
-        const start = Math.max(1, Math.round(totalLag))
-        const duration = 320
-        let animation = null
-        try {
-          animation = target.animate(
-            [{ transform: `translateY(${start}px)` }, { transform: 'translateY(0px)' }],
-            { duration, easing: ENTRANCE_EASE, fill: 'forwards' },
-          )
-        } catch { return false }
-        reserveAnims.add(animation)
-        reserveTrack = { animation, start, duration, startedAt: performance.now(), target, mode: 'entrance' }
-        if (target !== glideBox) {
-          reserveRowWill = target
-          target.style.willChange = 'transform'
-        }
-        syncLayerHint()
-        const done = () => {
-          if (!reserveAnims.delete(animation)) return
-          if (reserveTrack !== null && reserveTrack.animation === animation) reserveTrack = null
-          if (reserveRowWill === target && reserveAnims.size === 0) {
-            try { target.style.removeProperty('will-change') } catch { /* gone */ }
-            if (reserveRowWill === target) reserveRowWill = null
-          }
-          syncLayerHint()
-        }
-        animation.onfinish = () => {
-          done()
-          try { animation.cancel() } catch { /* already settled */ }
-        }
-        animation.oncancel = done
-        return true
-      }
-
       /**
        * Only a live turn plays: a session being opened inserts its history as
        * rows too, and those must appear at their natural height. The signals
@@ -5585,350 +4864,6 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           || document.querySelector('[data-streaming], [data-chat-running], [data-holding]') !== null
         if (liveCached) liveUntil = now + LIVE_TAIL_MS
         return liveCached || now < liveUntil
-      }
-
-      /**
-       * The transcript is everything inside the conversation scroller that is
-       * not the composer or the header: rows, the turn tail, tool displays.
-       */
-      function inTranscript(element) {
-        if (element.closest('[data-composer-seat], [data-slot="conversation.composer.bar"], header[data-window-drag]') !== null) return false
-        return element.closest('[data-conversation-scroll], [data-conversation-content], [data-slot="conversation.chat.flow"], [data-chat-flow]') !== null
-      }
-
-      /**
-       * Queue a candidate instead of measuring it on the spot.
-       *
-       * Candidates arrive from the mutation observer, and measuring one forces
-       * a layout; staging it then invalidates layout again, so measuring the
-       * next candidate forces another full layout. A send queued 160
-       * candidates, which is how a single frame reached 40ms. The whole
-       * delivery is drained once instead — all reads first, then all writes —
-       * so a batch costs one layout at most, and the clamp still lands before
-       * paint because the drain runs inside the observer callback.
-       */
-      function queueStage(element) {
-        PERF.count('stage:candidate')
-        stage.queued.add(element)
-      }
-
-      /**
-       * Drain the queue from inside the mutation callback.
-       *
-       * The clamp used to be scheduled on a rAF. That is one frame late
-       * whenever the host mutates during the rendering steps (its own rAF, or
-       * a ResizeObserver callback), and one painted frame of the row at full
-       * height is the whole bounce: the next frame collapses it, the browser
-       * clamps `scrollTop` down by the row's height, the transcript is dragged
-       * down, and then 660ms of growth pulls it back up.
-       *
-       * A MutationObserver callback is a microtask, so it runs before the next
-       * paint no matter where the mutation came from. Batching is unchanged:
-       * one drain per delivery, all reads first, then all writes.
-       */
-      function drainStageQueue() {
-        if (stage.queued.size === 0) return
-        flushStageQueue()
-      }
-
-      /**
-       * Character-data mutations are only needed while a legacy clamped row
-       * is growing (it has to re-measure its scrollHeight). Reserve & Lag rows
-       * are observed by ResizeObserver instead, so streaming text no longer
-       * triggers a document-wide characterData callback at all. Structural
-       * childList records stay on the always-on root observer.
-       */
-      function setStageCharacterData(on) {
-        if (on) {
-          if (stageCharObserver === null && typeof MutationObserver === 'function') {
-            stageCharObserver = new MutationObserver(records => {
-              if (flowRecordsHandler !== null) flowRecordsHandler(records)
-            })
-            stageCharObserver.observe(document.documentElement, { characterData: true, subtree: true })
-          }
-        } else if (stageCharObserver !== null) {
-          stageCharObserver.disconnect()
-          stageCharObserver = null
-        }
-      }
-
-      /**
-       * The gap the host puts above this row, in px.
-       *
-       * The stage clamps a `max-height`, so it holds the border box and nothing
-       * else — while the host expresses the flow gap as `margin-top` on the row
-       * itself (4px by default, 12/16px at a turn boundary, larger around a
-       * steering batch) and only gives it to a row that has content. That
-       * margin is the one vertical contribution a clamped row still makes, and
-       * it must be owned here or the transcript is pushed on a clock of its own
-       * (the host transitions it over 160ms during a live turn).
-       *
-       * The value is read from the used margin, never reconstructed: the host
-       * derives it from a general-sibling rule, an `:empty` exclusion and a
-       * per-row custom property, and a second copy of that rule would drift.
-       *
-       * @param {Element} element - direct child of the flow column.
-       * @param {boolean} [inline] - lift the inline copy first, for a row whose
-       *   gap was not known when it entered the stage.
-       * @returns {number} px, 0 when the host applies none.
-       */
-      function gapOf(element, inline = false) {
-        let cache = null
-        if (inline) {
-          cache = element.style.getPropertyValue('margin-top')
-          element.style.removeProperty('margin-top')
-        }
-        let value = 0
-        try { value = Number.parseFloat(getComputedStyle(element).marginTop) } catch { /* no style */ }
-        if (cache !== null) element.style.setProperty('margin-top', cache === '' ? '0px' : cache)
-        return Number.isFinite(value) && value > 0 ? value : 0
-      }
-
-      /**
-       * A row the host has committed without its content yet.
-       *
-       * The host's gap rule excludes exactly this state, which is why a row is
-       * inserted with no gap and gets one a commit later — and why a gap read
-       * taken too early reports zero and must not be trusted.
-       */
-      const isBlankRow = node => node.matches(':is(:empty, :has(> [data-slot="conversation.chat.node"]:empty))')
-
-      function flushStageQueue() {
-        const candidates = [...stage.queued]
-        // Snapshot and drop the tail marks with the batch: they only describe
-        // this delivery.
-        const tailNow = new Set(stage.tail)
-        stage.queued.clear()
-        stage.tail.clear()
-        if (candidates.length === 0) return
-        if (off()) { PERF.trace('stage.skip', 'motion off'); return }
-        if (!turnActive()) {
-          // One fresh reading before giving up. The memo can hold a "false"
-          // from the typing phase for 150ms, and that stale answer is what used
-          // to send this batch to a retry frame — where the rows were clamped a
-          // frame AFTER they had already been painted at full height, and the
-          // clamp pulled the whole transcript up by their height. If the turn is
-          // genuinely not live (a history load) the rows simply appear at their
-          // natural height: no entrance is always better than a late one.
-          liveCheckedAt = 0
-          // A send is a send even before anything on screen says so. The echo
-          // row is committed by the gesture, on a transcript that has no
-          // `[data-streaming]` / `[data-chat-running]` marker yet, and with the
-          // bridge closed again by the time the row lands. Without its own
-          // claim that row was painted at full height and the follow jumped by
-          // exactly its height in a single frame — the stutter felt right after
-          // sending, in the input box.
-          const claimed = sendSignal.recent(SEND_WINDOW_MS)
-          if (!turnActive() && !(claimed && candidates.some(element => tailNow.has(element)))) {
-            PERF.trace('stage.skip', `not live (${candidates.length})`)
-            const now = performance.now()
-            if (now - lastSkipDiag >= 500) {
-              lastSkipDiag = now
-              if (DIAG.enabled) diagPush('batch.skip', { c: candidates.length, claimed: claimed ? 1 : 0, tail: tailNow.size })
-            }
-            return
-          }
-        }
-        const ready = []
-        // Reason strings are only useful to the opt-in field recorder. Keep
-        // them off the normal streaming path instead of allocating a label
-        // and a reason entry for every DOM mutation.
-        const why = DIAG.enabled ? [] : null
-        for (const element of candidates) {
-          const label = why === null ? '' : (element.getAttribute('data-chat-flow-kind') || element.tagName).slice(0, 12)
-          if (stage.items.has(element) || element.hasAttribute(STAGED)) { why?.push(label + ':staged'); continue }
-          if (!element.isConnected) { why?.push(label + ':gone'); continue }
-          if (!inTranscript(element)) { why?.push(label + ':outside'); PERF.trace('stage.skip', 'not transcript'); continue }
-          if (element.hasAttribute('data-dsm-first-token')) { why?.push(label + ':token'); continue }
-          if (element.hasAttribute('data-dsm-send-spacer')) { why?.push(label + ':spacer'); continue }
-          // The host's own fold batch owns this row's height inline; a second
-          // clamp on it would fight the transition and strand its cleanup.
-          if (element.hasAttribute('data-chat-motion')) { why?.push(label + ':hostfold'); PERF.trace('stage.skip', 'host fold'); continue }
-          // An element inside one already playing would be clipped twice.
-          if (element.parentElement !== null && element.parentElement.closest(`[${STAGED}]`) !== null) { why?.push(label + ':inner'); continue }
-          // A node inside a row is content, not a row. Clamping it shrinks the
-          // parent row and then grows it back — the jitter seen when an answer
-          // is appended. Rows and top-level cards play; text blocks inside a
-          // row belong to the paragraph reveal.
-          if (!element.hasAttribute('data-chat-flow-kind')
-            && element.closest('[data-chat-flow-kind]') !== null) {
-            why?.push(label + ':inrow')
-            PERF.trace('stage.skip', 'inside a row')
-            continue
-          }
-          ready.push(element)
-          why?.push(label + ':ok')
-        }
-        // A skipped delivery can repeat hundreds of times a second while the
-        // host re-renders; the log is a ring buffer, and flooding it evicts the
-        // send timeline this exists for.
-        if (why !== null) diagPush('batch', { c: candidates.length, r: ready.length, why: why.slice(0, 8) })
-        if (ready.length === 0) return
-        // Read pass: no writes between these, so only the first read can force
-        // a layout.
-        const heights = ready.map(element => Math.max(element.getBoundingClientRect().height, element.scrollHeight))
-        const gaps = ready.map(element => gapOf(element))
-        // Write pass.
-        // Long-context fast path: while auto lazy is live the transcript is
-        // already hundreds of rows deep. Animating the echo/context/process
-        // rows by max-height + margin writes makes every one of those frames
-        // relayout the column and drive the host's scroll followers; the
-        // user's bubble also lands much sooner when it simply keeps its real
-        // height and plays the compositor-only X settle. Only the streaming
-        // answer row still uses Reserve & Lag (a transform track).
-        const longLive = document.documentElement.dataset.dsmLazyLive === 'on'
-        for (let index = 0; index < ready.length; index += 1) {
-          const element = ready[index]
-          const row = element.hasAttribute('data-chat-flow-kind')
-          // The host's immediate user bubble (`[data-submission-echo]`) is a
-          // transient direct child of the flow, not a flow-kind row. It is
-          // inserted first, with the canonical user row following ~150ms
-          // later. Pre-compensate its height with the same compositor column
-          // translate as the answer entrance: the host's follow then moves the
-          // real scroll while the column holds still, and the track eases the
-          // two apart. Waiting for the scroll event is one painted frame too
-          // late — the top of the bubble was already cut by then.
-          const quickSend = document.documentElement.dataset.dsmSendQuick === 'on'
-          if (longLive && quickSend && row) {
-            const kind = element.getAttribute('data-chat-flow-kind')
-            if (kind === 'assistant-step') {
-              // The answer takes over through Reserve & Lag; stop folding
-              // generic row deltas or both would move the column.
-              delete document.documentElement.dataset.dsmSendQuick
-              sendLazyBaseline = 0
-            } else if (sendLazyBaseline > 0 && scrollEl !== null) {
-              const extra = scrollEl.scrollHeight - sendLazyBaseline
-              if (extra > 0.5 && extra < 400) {
-                sendLazyBaseline = scrollEl.scrollHeight
-                if (glideBox === null || !glideBox.isConnected) { bindFlow(); attachGlide() }
-                const carried = reserveTrack !== null
-                  ? reserveTrackLag(performance.now() - reserveTrack.startedAt) : 0
-                cancelReserveAnimations()
-                reserveTarget = null
-                reserveWroteAt = performance.now()
-                startRevealTrack(carried + extra)
-              }
-            }
-          }
-          if (longLive && element.hasAttribute('data-submission-echo')) {
-            let lag = Math.max(0, heights[index]) + Math.max(0, gaps[index])
-            // Quick-collapse sends let the host shrink the composer in the same
-            // commit. The net scrollHeight jump is then smaller than the row
-            // alone (120px row − 40px composer = +80px); using row+gap here
-            // would over-compensate by exactly the composer drop.
-            if (sendLazyBaseline > 0 && scrollEl !== null) {
-              const measured = scrollEl.scrollHeight - sendLazyBaseline
-              sendLazyBaseline = 0
-              if (measured > 0.5 && measured < 400) lag = measured
-            }
-            if (glideBox === null || !glideBox.isConnected) { bindFlow(); attachGlide() }
-            if (lag > 0.5) {
-              cancelReserveAnimations()
-              reserveTarget = null
-              reserveWroteAt = performance.now()
-              startEntranceReveal(lag)
-              sendLazyBaseline = scrollEl !== null ? scrollEl.scrollHeight : 0
-            }
-            continue
-          }
-          if (row && longLive && element.getAttribute('data-chat-flow-kind') !== 'assistant-step') continue
-          if (!row && longLive) continue
-          // Tiny rows (action buttons, separators) read better when they simply
-          // appear; playing them would just add flicker. A flow row is always
-          // played, even when the host inserted it empty and fills it a commit
-          // later — that is exactly the case of the user bubble, and the height
-          // is then genuinely zero.
-          //
-          // `Math.max(height, 12)` used to stand in for that zero, and it is
-          // the whole "the bubble appears with its top edge already there"
-          // defect: the empty row grew its box to 12px (nothing painted yet,
-          // so nothing looked wrong), the bubble landed inside a box that was
-          // already 12px tall, and its first paint was the top 12px of the
-          // bubble — a hard slice — before the growth resumed. A zero total
-          // keeps the box clamped at zero, and the batch that fills the row in
-          // measures the real height and starts the entrance from there.
-          if (row) { beginStage(element, heights[index], gaps[index]); continue }
-          // Only block-level cards play outside a row. Icons and inline nodes
-          // (svg/path/span inside a tool card) were being staged and animated
-          // as if they were content.
-          if (!/^(DIV|SECTION|ARTICLE)$/.test(element.tagName)) {
-            PERF.trace('stage.skip', `inline ${element.tagName.toLowerCase()}`)
-            continue
-          }
-          if (heights[index] > 40) beginStage(element, heights[index], gaps[index])
-          else PERF.trace('stage.skip', `tiny ${heights[index].toFixed(0)}px`)
-        }
-      }
-
-      function beginStage(element, total, gap) {
-        PERF.trace('stage.begin', `${element.getAttribute('data-chat-flow-kind') || element.tagName.toLowerCase()} ${total.toFixed(0)}px`)
-        if (DIAG.enabled) diagPush('stage.begin', {
-          k: element.getAttribute('data-chat-flow-kind') || element.tagName.toLowerCase(),
-          t: Math.round(total),
-          g: Math.round(gap),
-        })
-        // Only the current tail row can still grow; a newer row takes over.
-        releaseHeld(element)
-        if (element.getAttribute('data-chat-flow-kind') === 'assistant-step' && total > 0
-          && reserveTailEligible(element) && startReserveEntrance(element, total, gap)) return
-        stopReserveTail()
-        element.setAttribute(STAGED, '')
-        element.removeAttribute('data-dsm-stage-band')
-        // max-height, not height: the element keeps height:auto, so a child's
-        // bottom margin still collapses through it exactly as it does when the
-        // stage is removed — that is what stops the row from jumping by its
-        // margin at the end of the playback.
-        element.style.maxHeight = '0px'
-        // The clamp is a max-height, so it holds the border box and nothing
-        // else. The flow gap is `margin-top` on the row — outside that box —
-        // and the host brings it in on a 160ms transition of its own once the
-        // row has content. Left alone, a row whose box is pinned at zero still
-        // pushes the transcript by up to 16px. The gap is owned here for the
-        // duration and eased in with the same pass as the height.
-        element.style.marginTop = '0px'
-        stageFade(element, 0)
-        stage.items.set(element, {
-          total,
-          revealed: 0,
-          measuredAt: 0,
-          phase: 'grow',
-          /** Set once the entrance envelope landed; later growth follows. */
-          entered: false,
-          enterAt: 0,
-          enterFrom: 0,
-          enterTotal: 0,
-          fade: 0,
-          fadeFrom: 0,
-          fadeAt: 0,
-          fadeOn: total > STAGE_FADE_MIN,
-          gap,
-          gapShown: 0,
-          // A row committed before its content has no gap yet; the observer
-          // re-reads it on the batch that fills the row in.
-          gapKnown: gap > 0,
-        })
-        setStageCharacterData(true)
-        stageEnsure()
-      }
-
-      function stageClearAll() {
-        stopReserveTail()
-        for (const element of [...stage.items.keys()]) stageEnd(element)
-        stage.items.clear()
-        setStageCharacterData(false)
-        stage.dirty.clear()
-        stage.queued.clear()
-        stage.tail.clear()
-        if (stage.owed !== null) {
-          if (stage.owed.spacer.isConnected) stage.owed.spacer.style.height = `${stage.owed.remaining.toFixed(2)}px`
-          releaseResidual = stage.owed.spacer
-          stage.owed = null
-        }
-        if (stage.frame !== 0) {
-          cancelAnimationFrame(stage.frame)
-          stage.frame = 0
-        }
-        stage.lastTs = 0
       }
 
       let bridge = null
@@ -6000,6 +4935,10 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       /** Open the live window explicitly: a send is live even before the host renders a running marker. */
       function markLive() {
         ensureGlide()
+        if (scrollEl !== null && scrollEl.isConnected) {
+          ensureFlowLagObservers()
+          flowLag.floor = floorOf(scrollEl)
+        }
         liveCached = true
         liveCheckedAt = performance.now()
         liveUntil = liveCheckedAt + LIVE_TAIL_MS
@@ -6032,7 +4971,6 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         const rows = [...document.querySelectorAll(':is([data-slot="conversation.chat.flow"], [data-step-process-content]) > :is([data-chat-flow-kind], [data-chat-group-key])')]
         const sizes = []
         for (const row of rows) {
-          if (row.hasAttribute(STAGED)) continue
           const height = row.getBoundingClientRect().height
           if (height > 0.5) sizes.push([row, Math.round(height * 100) / 100])
         }
@@ -6298,18 +5236,10 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         return false
       }
 
-      /**
-       * Pay the bridge back immediately when the landed row is not owned by
-       * the stage (motion off/reduced, or a host-owned row). The row is
-       * already at full height in these modes, so waiting for the 40ms finish
-       * timer let the spacer paint for extra frames and then disappear in one
-       * jump. Updating rowHeight here also covers an initially empty row that
-       * filled in a later commit.
-       */
+      /** Pay the bridge back as soon as the landed row has real height. */
       function payUnstagedBridgeNow() {
         if (bridge === null || !bridge.landed || bridge.rowEl === null || !bridge.rowEl.isConnected) return
         const row = bridge.rowEl
-        if (row.hasAttribute(STAGED)) return
         const rect = row.getBoundingClientRect()
         if (!(rect.height > 0.5)) return
         const style = getComputedStyle(row)
@@ -6394,20 +5324,6 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           && current.spacer.parentElement === current.seat
           && current.seat.parentElement !== null) {
           current.seat.parentElement.insertBefore(current.spacer, current.seat)
-        }
-        // A staged row pays the reservation back as it grows: the spacer shrinks
-        // by exactly the height the row reveals, so the content height stays
-        // constant until the row has grown past what the composer gave back.
-        // Nothing here needs to scroll — the host follows the growth.
-        // The landed row may itself be staged, or be wrapped by a staged
-        // element; either way the spacer is paid back by that element's growth.
-        const stagedAncestor = current.rowEl === null ? null
-          : (current.rowEl.hasAttribute('data-dsm-staged')
-            ? current.rowEl
-            : current.rowEl.closest('[data-dsm-staged]'))
-        if (stagedAncestor !== null && stage.items.has(stagedAncestor) && current.drop > 0.5) {
-          stage.owed = { spacer: current.spacer, drop: current.drop, element: stagedAncestor, remaining: current.drop }
-          return
         }
         const residual = Math.max(0, current.drop - current.rowHeight)
         if (residual > 0.5) {
@@ -6656,11 +5572,10 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         const text = PERF.time('enter:text', () => (editor.textContent ?? '').trim())
         const hasText = text !== ''
         if (!hasText && !hasComposerAttachment(panel)) return
-        // A long transcript + a multi-line draft is the one case where
-        // animating the composer's own height fights the transcript: the
-        // composer gives back 40–80px while the new user row adds its height.
-        // Let the host collapse it in the same commit and pre-compensate the
-        // net scrollHeight change once; one-line sends keep the existing path.
+        // A long transcript + a multi-line draft lets the host clear and
+        // collapse the composer in its own commit. The flow ResizeObserver
+        // sees the net floor change and carries it on the column, so the row
+        // reveal and the composer shrink share one ledger instead of fighting.
         const quickCollapse = hasText && (editor.innerText || '').includes('\n')
           && (document.documentElement.dataset.dsmLazyLive === 'on'
             || (boundFlowEl !== null && boundFlowEl.childElementCount >= 48))
@@ -6754,13 +5669,6 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // layout with the new fixed clone and cost ~19ms on a 500-row page.
         // `markLive()` sees the attribute already on, so it never re-seeds.
         syncLiveLazy(true)
-        if (quickCollapse) {
-          sendLazyBaseline = scrollEl !== null ? scrollEl.scrollHeight : 0
-          document.documentElement.dataset.dsmSendQuick = 'on'
-          window.setTimeout(() => {
-            if (document.documentElement.dataset.dsmSendQuick === 'on') delete document.documentElement.dataset.dsmSendQuick
-          }, 1800)
-        }
         PERF.read('enter:rect')
         const cardRect = PERF.time('enter:card-rect', () => panel.getBoundingClientRect())
         // Measure the draft box in the same clean layout as the card. Reading
@@ -6780,8 +5688,6 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         const abort = () => {
           ghost.dispose()
           syncLiveLazy(false)
-          sendLazyBaseline = 0
-          delete document.documentElement.dataset.dsmSendQuick
           pendingBridge = null
           finishBridge(false)
           releaseComposerPin()
@@ -7457,17 +6363,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       }
       const GLIDE_EASE = 'cubic-bezier(0.22, 0.61, 0.36, 1)'
       const GLIDE_EASE_FN = cubicBezierEase(0.22, 0.61, 0.36, 1)
-      const ENTRANCE_EASE = 'cubic-bezier(0.37, 0, 0.63, 1)'
-      const ENTRANCE_EASE_FN = cubicBezierEase(0.37, 0, 0.63, 1)
       const GLIDE_TRACK_MS = 380
-      /**
-       * How long after a growth write a scroll delta still counts as ours.
-       *
-       * The stage writes every ~32ms, so this swallows the host's follow of our
-       * own animation and nothing else: a real jump (a reflow the stage did not
-       * animate) still arrives later than this and is glided.
-       */
-      const GLIDE_OURS_MS = 120
       let glideFlow = null
       let glideBox = null
       let glideMode = 'style'
@@ -7499,29 +6395,248 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
        * analytically and starts a new track, so its position never jumps.
        */
       let glideTrack = null
-      /**
-       * Reserve & Lag ledger for the held streaming row.
+      /* ------------------------------------------------------------------ *
+       * Natural-layout flow reveal (the only vertical owner).
        *
-       * Once a row has played its 0→H entrance, text growth does not need a
-       * per-frame max-height/margin write (which relaid out the transcript and
-       * drove the host ResizeObserver/follow every frame). The row keeps its
-       * natural layout; a ResizeObserver delta is folded into this compositor
-       * translate and eased out on the same calibrated growth law. It shares
-       * the single flow-translate channel with the live follow.
+       * The transcript is never clamped, grown or re-laid-out by JS. The host
+       * lays a new row out at its real height once. When the reader is at the
+       * tail and the host is following, the floor's growth is cancelled by
+       * additive compositor tracks on the flow column. Every track carries
+       * one frame's growth and decays on its own; adding growth never
+       * replaces a running track, and the compositor keeps the reveal moving
+       * while React holds the main thread. Only `transform` is animated: no
+       * height, margin, layout read or per-frame WAAPI replacement. Away from
+       * the tail the column is left alone and a new row reveals itself in
+       * place with a compositor clip, so rows above it never move.
+       * ------------------------------------------------------------------ */
+      const LOCAL_REVEAL_MS = 320
+      const LOCAL_REVEAL_EASE = 'cubic-bezier(0.37, 0, 0.63, 1)'
+      const flowLag = {
+        pending: 0,
+        carry: 0,
+        queued: false,
+        owned: false,
+        floor: null,
+        box: null,
+        boxRO: null,
+        scroller: null,
+        scrollerRO: null,
+      }
+      const flowLagTracks = new Set()
+      const localReveals = new Set()
+      let additiveLagChecked = false
+      let additiveLagOk = false
+
+      function canAdditiveFlowLag() {
+        if (additiveLagChecked) return additiveLagOk
+        additiveLagChecked = true
+        additiveLagOk = false
+        if (glideMode !== 'style' || glideBox === null || typeof glideBox.animate !== 'function') return false
+        try {
+          const probe = glideBox.animate(
+            [{ transform: 'translateY(1px)' }, { transform: 'translateY(0px)' }],
+            { duration: 1, easing: 'linear', fill: 'none', composite: 'add' },
+          )
+          const effect = probe.effect
+          additiveLagOk = effect !== null && effect !== undefined
+            && (effect.composite === 'add' || effect.getTiming?.().composite === 'add')
+          probe.cancel()
+        } catch { additiveLagOk = false }
+        return additiveLagOk
+      }
+
+      function hostFollowsTail() {
+        if (scrollEl === null || !scrollEl.isConnected) return false
+        if (floorOf(scrollEl) - readTop(scrollEl) > 10) return false
+        return scrollEl.hasAttribute('data-chat-following-tail')
+          || scrollEl.querySelector('[data-chat-following-tail]') !== null
+      }
+
+      /** Whether a layout growth in the flow should be carried as reveal lag. */
+      function canCarryFlowLag() {
+        if (typeof document === 'undefined' || off() || followOff() || document.hidden) return false
+        if (glideMode !== 'style' || glideBox === null || !glideBox.isConnected) return false
+        if (scrollEl === null || !scrollEl.isConnected) return false
+        if (flowLag.box !== glideBox) return false
+        // A send that owns the viewport (or is gliding to the tail) already
+        // controls its scroll writes; the reveal must not translate against it.
+        if (sendView !== null) return false
+        if (viewportHeld() || glidePointer || performance.now() < glideUserUntil) return false
+        if (!turnActive()) return false
+        if (!canAdditiveFlowLag()) return false
+        return hostFollowsTail()
+      }
+
+      function flowLagOwnsColumn() {
+        return flowLag.owned || flowLag.queued || flowLagTracks.size > 0
+      }
+
+      /** Drop the old JS follower so only one vertical translation exists. */
+      function clearFollowerForFlowLag() {
+        if (glideFrame !== 0) stopGlideFrame()
+        cancelGlideTrack()
+        glideOffset = 0
+        glideVelocity = 0
+        glidePx = 0
+        if (glideBox !== null && glideMode === 'style') {
+          glideBox.style.removeProperty('translate')
+        }
+        if (glideFlow !== null) glideFlow.style.removeProperty('--dsm-flow-glide')
+      }
+
+      function stopFlowLag() {
+        flowLag.pending = 0
+        flowLag.carry = 0
+        flowLag.queued = false
+        flowLag.owned = false
+        if (flowLagTracks.size > 0) {
+          for (const animation of [...flowLagTracks]) {
+            flowLagTracks.delete(animation)
+            try { animation.cancel() } catch { /* settled */ }
+          }
+        }
+        if (glideBox !== null && glideMode === 'style') {
+          glideBox.style.removeProperty('translate')
+        }
+        syncLayerHint()
+      }
+
+      function queueFlowLagDelta(delta) {
+        if (!(delta > 0.01)) return
+        flowLag.pending += delta
+        if (flowLag.queued) return
+        flowLag.queued = true
+        queueMicrotask(flushFlowLagPending)
+      }
+
+      function flushFlowLagPending() {
+        flowLag.queued = false
+        const delta = flowLag.pending
+        flowLag.pending = 0
+        if (!(delta > 0.01) || off() || glideBox === null || !glideBox.isConnected) return
+        if (!canAdditiveFlowLag()) return
+        const total = delta + flowLag.carry
+        const start = Math.round(total)
+        flowLag.carry = total - start
+        if (start < 1) {
+          if (flowLagTracks.size === 0) {
+            flowLag.owned = false
+            flowLag.carry = 0
+            syncLayerHint()
+          }
+          return
+        }
+        if (flowLagTracks.size === 0) clearFollowerForFlowLag()
+        let animation = null
+        try {
+          animation = glideBox.animate(
+            [{ transform: `translateY(${start}px)` }, { transform: 'translateY(0px)' }],
+            { duration: GLIDE_TRACK_MS, easing: GLIDE_EASE, fill: 'none', composite: 'add' },
+          )
+        } catch { return }
+        if (animation === null) return
+        const track = { animation }
+        flowLagTracks.add(track)
+        flowLag.owned = true
+        syncLayerHint()
+        let done = false
+        const settle = () => {
+          if (done) return
+          done = true
+          if (!flowLagTracks.delete(track)) return
+          try { animation.cancel() } catch { /* settled */ }
+          if (flowLagTracks.size === 0) {
+            // A layout change in the very frame this track retired may have
+            // queued its delta already. Leave owned set for that microtask;
+            // clearing it here would drop the growth that just arrived.
+            if (!flowLag.queued && flowLag.pending < 0.01) {
+              flowLag.owned = false
+              flowLag.carry = 0
+              syncLayerHint()
+            }
+          }
+        }
+        animation.onfinish = settle
+        animation.oncancel = settle
+      }
+
+      /**
+       * Any border-box change of the flow column, or of the scroll viewport
+       * (the composer taking space), can move the floor. Read it once after
+       * layout and feed positive floor growth into the additive lag. A shrink
+       * is already animated by its owner (a collapsing hint or composer);
+       * subtracting it here would move the rows twice.
        */
-      let revealLag = 0
-      let reserveWroteAt = 0
-      /** @type {{ element: Element, height: number, ro: ResizeObserver, primed: boolean } | null} */
-      let reserveTail = null
-      /** Additive compositor animations currently carrying reserve-reveal lag. */
-      const reserveAnims = new Set()
-      let additiveChecked = false
-      let additiveOk = false
-      /** Analytic state of the single `linear()` reveal animation. */
-      let reserveTrack = null
-      /** Transform target for the reveal: flow box initially, active row once it covers the viewport. */
-      let reserveTarget = null
-      let reserveRowWill = null
+      function onFlowLagLayout() {
+        if (scrollEl === null || !scrollEl.isConnected) return
+        const floor = floorOf(scrollEl)
+        if (flowLag.floor === null) {
+          flowLag.floor = floor
+          return
+        }
+        const delta = floor - flowLag.floor
+        flowLag.floor = floor
+        if (!(delta > 0.01)) return
+        if (!canCarryFlowLag()) return
+        queueFlowLagDelta(delta)
+      }
+
+      function ensureFlowLagObservers() {
+        const nextBox = glideMode === 'style' && glideBox !== null && glideBox.isConnected ? glideBox : null
+        if (nextBox !== flowLag.box) {
+          if (flowLag.boxRO !== null) flowLag.boxRO.disconnect()
+          flowLag.boxRO = null
+          flowLag.box = nextBox
+          if (nextBox !== null && typeof ResizeObserver === 'function') {
+            flowLag.boxRO = new ResizeObserver(onFlowLagLayout)
+            try { flowLag.boxRO.observe(nextBox) } catch { flowLag.boxRO = null }
+          }
+        }
+        const nextScroller = scrollEl !== null && scrollEl.isConnected ? scrollEl : null
+        if (nextScroller !== flowLag.scroller) {
+          if (flowLag.scrollerRO !== null) flowLag.scrollerRO.disconnect()
+          flowLag.scrollerRO = null
+          flowLag.scroller = nextScroller
+          if (nextScroller !== null && typeof ResizeObserver === 'function') {
+            flowLag.scrollerRO = new ResizeObserver(onFlowLagLayout)
+            try { flowLag.scrollerRO.observe(nextScroller) } catch { flowLag.scrollerRO = null }
+          }
+        }
+        flowLag.floor = nextScroller === null ? null : floorOf(nextScroller)
+      }
+
+      function teardownFlowLagObservers() {
+        if (flowLag.boxRO !== null) { flowLag.boxRO.disconnect(); flowLag.boxRO = null }
+        if (flowLag.scrollerRO !== null) { flowLag.scrollerRO.disconnect(); flowLag.scrollerRO = null }
+        flowLag.box = null
+        flowLag.scroller = null
+        flowLag.floor = null
+        stopFlowLag()
+      }
+
+      function playLocalReveal(element) {
+        if (off() || !hasAnimate() || !(motionScale() > 0)) return null
+        if (element === null || !element.isConnected) return null
+        if (element.closest('[data-dsm-first-token], [data-dsm-send-spacer]') !== null) return null
+        const rect = element.getBoundingClientRect()
+        const viewport = scrollEl !== null ? scrollEl.clientHeight : (typeof innerHeight === 'number' ? innerHeight : 0)
+        if (rect.bottom < -20 || rect.top > viewport + 100) return null
+        let animation = null
+        try {
+          animation = element.animate([
+            { clipPath: 'inset(0 0 100% 0)' },
+            { clipPath: 'inset(0 0 0 0)' },
+          ], { duration: LOCAL_REVEAL_MS * motionScale(), easing: LOCAL_REVEAL_EASE, fill: 'none' })
+        } catch { return null }
+        localReveals.add(animation)
+        const done = () => {
+          if (!localReveals.delete(animation)) return
+          try { animation.cancel() } catch { /* settled */ }
+        }
+        animation.onfinish = done
+        animation.oncancel = done
+        return animation
+      }
 
       const glideLive = () => glideFlow !== null && glideFlow.isConnected
         && glideScroller !== null && glideScroller.isConnected
@@ -7531,9 +6646,8 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       /** Whether the compositor can carry the follower's translate track. */
       function canGlideOnCompositor() {
         return glideMode === 'style' && glideBox !== null && glideBox.isConnected
-          && typeof glideBox.animate === 'function' && canAnimateReveal()
+          && typeof glideBox.animate === 'function'
           && document.documentElement.dataset.dsmLazyLive === 'on'
-          && reserveAnims.size === 0
       }
 
       /** The position the running glide track has at `now`. */
@@ -7583,158 +6697,13 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       /** Keep the flow box on one compositor layer while any transform is moving. */
       function syncLayerHint() {
         if (glideBox === null || glideMode !== 'style') return
-        const onFlow = reserveAnims.size > 0 && (reserveTarget === null || reserveTarget === glideBox)
-        const need = glideTrack !== null || glidePx !== 0 || onFlow
+        const need = glideTrack !== null || glidePx !== 0 || flowLag.owned
         if (need === glideWill) return
         glideWill = need
         if (need) glideBox.style.willChange = 'transform'
         else glideBox.style.removeProperty('will-change')
       }
 
-
-      function cancelReserveAnimations() {
-        reserveTrack = null
-        if (reserveRowWill !== null) {
-          try { reserveRowWill.style.removeProperty('will-change') } catch { /* gone */ }
-          reserveRowWill = null
-        }
-        if (reserveAnims.size === 0) { syncLayerHint(); return }
-        for (const animation of [...reserveAnims]) {
-          try { animation.cancel() } catch { /* already settled */ }
-        }
-        reserveAnims.clear()
-        syncLayerHint()
-      }
-
-      /** Test a tiny compositor-capable transform track once; cache the answer. */
-      function canAnimateReveal() {
-        if (additiveChecked) return additiveOk
-        additiveChecked = true
-        additiveOk = false
-        if (glideMode !== 'style' || glideBox === null || typeof glideBox.animate !== 'function') return false
-        try {
-          const probe = glideBox.animate(
-            [{ transform: 'translateY(1px)' }, { transform: 'translateY(0px)' }],
-            { duration: 1, easing: 'linear', fill: 'forwards' },
-          )
-          additiveOk = probe.effect !== null && probe.effect !== undefined
-          probe.cancel()
-        } catch { additiveOk = false }
-        return additiveOk
-      }
-
-      /** Analytic lag of the single reveal track at the elapsed time. */
-      function reserveTrackLag(elapsed) {
-        if (reserveTrack === null) return 0
-        const progress = Math.min(1, Math.max(0, elapsed / reserveTrack.duration))
-        const ease = reserveTrack.mode === 'entrance' ? ENTRANCE_EASE_FN : GLIDE_EASE_FN
-        return Math.max(0, reserveTrack.start * (1 - ease(progress)))
-      }
-
-      /**
-       * Drop a main-thread follower amount that was installed for a scroll
-       * step before the reserve track saw the same growth. The reserve track
-       * is about to carry that distance on `transform`; leaving the older JS
-       * follower on `translate` applied both at once and shoved the bubble
-       * down by its own height before both eased back.
-       */
-      function dropJsGlideForReserve() {
-        if (glideFrame !== 0) stopGlideFrame()
-        glideOffset = 0
-        glideVelocity = 0
-        revealLag = 0
-        applyGlide()
-      }
-
-      /** Start a single compositor reveal track from the given whole-pixel lag. */
-      function startRevealTrack(value) {
-        const target = reserveTarget !== null && reserveTarget.isConnected ? reserveTarget : glideBox
-        if (target === null || !target.isConnected || typeof target.animate !== 'function' || !(value > 0.5)) return false
-        if (target === glideBox) dropJsGlideForReserve()
-        const start = Math.max(1, Math.round(value))
-        const duration = GLIDE_TRACK_MS
-        let animation = null
-        try {
-          animation = target.animate(
-            [{ transform: `translateY(${start}px)` }, { transform: 'translateY(0px)' }],
-            { duration, easing: GLIDE_EASE, fill: 'forwards' },
-          )
-        } catch { return false }
-        reserveAnims.add(animation)
-        reserveTrack = { animation, start, duration, startedAt: performance.now(), target, mode: 'growth' }
-        if (target !== glideBox) {
-          reserveRowWill = target
-          target.style.willChange = 'transform'
-        }
-        syncLayerHint()
-        const done = () => {
-          if (!reserveAnims.delete(animation)) return
-          if (reserveTrack !== null && reserveTrack.animation === animation) reserveTrack = null
-          if (reserveRowWill === target && reserveAnims.size === 0) {
-            try { target.style.removeProperty('will-change') } catch { /* gone */ }
-            if (reserveRowWill === target) reserveRowWill = null
-          }
-          syncLayerHint()
-        }
-        animation.onfinish = () => {
-          done()
-          try { animation.cancel() } catch { /* already settled */ }
-        }
-        animation.oncancel = done
-        return true
-      }
-
-      /**
-       * Carry committed text growth on the compositor as one transform track.
-       *
-       * The track starts at the current reveal offset plus the new delta and
-       * uses a two-keyframe transform with a sampled linear() step easing
-       * (4ms whole-pixel samples of the calibrated catch-up law). Previous
-       * track state is computed analytically, so a chunk never reads layout
-       * or computed style. Early on the target is the flow column; once the
-       * active row itself covers the viewport, the same translate moves only
-       * that row, keeping the compositor layer small and all other rows out
-       * of its intersection/paint path. Returns false when WAAPI/linear() is
-       * unavailable so the caller keeps the rAF reveal-lag fallback.
-       */
-      function animateReserveLag(delta) {
-        if (!(delta > 0.5) || !canAnimateReveal()) return false
-        const target = reserveTarget !== null && reserveTarget.isConnected ? reserveTarget : glideBox
-        if (target === null || !target.isConnected) return false
-        let carried = 0
-        if (reserveTrack !== null) {
-          carried = reserveTrackLag(performance.now() - reserveTrack.startedAt)
-        }
-        cancelReserveAnimations()
-        return startRevealTrack(carried + delta)
-      }
-
-      /** Move an in-flight reveal from the flow column onto the covering active row. */
-      function switchRevealToRow(element) {
-        if (reserveTarget === element || element === null || !element.isConnected) return
-        const carried = reserveTrack !== null ? reserveTrackLag(performance.now() - reserveTrack.startedAt) : 0
-        cancelReserveAnimations()
-        reserveTarget = element
-        if (carried > 0.5) startRevealTrack(carried)
-      }
-
-      /**
-       * Once the streaming row is tall enough to fill the viewport and has
-       * scrolled past the previous rows, translating that row alone is
-       * visually identical to translating the whole column at the tail. The
-       * layer is a few thousand pixels instead of the whole 100k+px transcript
-       * and offscreen rows no longer participate in its per-frame transform.
-       */
-      function maybeSwitchRevealToRow(element) {
-        if (reserveTarget === element) return
-        if (glideMode !== 'style' || glideScroller === null || !glideScroller.isConnected) return
-        const view = glideScroller.getBoundingClientRect()
-        if (!(view.height > 200)) return
-        const rect = element.getBoundingClientRect()
-        if (rect.height >= view.height * 0.85 && rect.top <= view.top - 220 && rect.bottom >= view.bottom - 4) {
-          switchRevealToRow(element)
-        }
-      }
 
       function applyGlide() {
         if (glideFlow === null) return
@@ -7743,12 +6712,11 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // compositor layer at a half-pixel offset and the browser resamples the
         // text on it: that is the soft, shimmering type seen while the viewport
         // was gliding, not a font or antialiasing setting.
-        const total = glideOffset + revealLag
+        const total = glideOffset
         const px = total < 0.5 ? 0 : Math.round(total)
         if (px === 0) {
           glideOffset = 0
           glideVelocity = 0
-          if (total < 0.5) revealLag = 0
           if (glidePx === 0) return
           glidePx = 0
           syncLayerHint()
@@ -7782,12 +6750,9 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       function resetGlide() {
         stopGlideFrame()
         cancelGlideTrack()
-        stopReserveTail()
-        cancelReserveAnimations()
-        reserveTarget = null
+        stopFlowLag()
         glideOffset = 0
         glideVelocity = 0
-        revealLag = 0
         applyGlide()
       }
 
@@ -7815,13 +6780,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           glideVelocity = 0
         }
         if (!(glideOffset >= 0.6)) { glideOffset = 0; glideVelocity = 0 }
-        if (revealLag >= 0.5) {
-          const minRate = 1 - Math.pow(1 - STAGE_MIN_RATE, dt / 16.6667)
-          const rate = Math.min(1, Math.max(revealRate(revealLag, dt), minRate))
-          revealLag *= 1 - rate
-          if (revealLag < 0.6) revealLag = 0
-        }
-        if (!(glideOffset >= 0.6 || revealLag >= 0.6)) {
+        if (!(glideOffset >= 0.6)) {
           applyGlide()
           glideLast = 0
           return
@@ -7839,38 +6798,17 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         const top = scrollTopNow(glideScroller)
         const previous = glideTop
         glideTop = top
+        // The layout-driven reveal owns the column while the host is at the
+        // tail. Its scroll events are the host acknowledging the same height
+        // change that the ResizeObserver already fed into one lag distance;
+        // folding them again here is what used to double the compensation.
+        if (flowLagOwnsColumn() || canCarryFlowLag()) return
         if (!glideLive() || glidePointer || performance.now() < glideUserUntil) {
           resetGlide()
           return
         }
-        // Our own growth moves the floor and the host follows it; that follow
-        // IS the animation. Masking it here pushed the content below the floor
-        // and sprang it back between two growth passes — the up-down flicker
-        // felt while an answer streams, and the reason the whole column sat on
-        // a fractional translate. Only jumps the stage did not produce are
-        // worth gliding.
         const now = performance.now()
         const delta = top - previous
-        // Our own first-token placeholder is collapsing its height/margins
-        // right now. Let the host follow that shrink unobstructed; folding it
-        // into the live reserve track would move the reasoning row down by the
-        // hint's height and pull it back. Scroll events never outlive this
-        // short window.
-        if (now < hintLayoutMotion.until) return
-        // While a reserve track is moving the column, positive host-follow
-        // steps are that same growth arriving as a scroll write. They must not
-        // also enter the follower below: one distance, one compensation.
-        if (reserveAnims.size > 0) {
-          if (delta < -0.5 && reserveTrack !== null
-            && (reserveTarget === null || reserveTarget === glideBox)) {
-            const carried = reserveTrackLag(now - reserveTrack.startedAt)
-            const next = carried - delta
-            cancelReserveAnimations()
-            reserveWroteAt = now
-            if (next > 0.5) startRevealTrack(next)
-          }
-          return
-        }
         // A huge downward move is a jump or a restore, never the tail follow.
         if (delta > 320) { resetGlide(); return }
         // Primary path: hand the follower to the compositor. It keeps the
@@ -7885,23 +6823,6 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           glideVelocity = 0
           cancelGlideTrack()
           if (Math.abs(next) >= 1) startGlideTrack(next)
-          return
-        }
-        // A shrink (normally the composer giving its height back) happens
-        // while a row entrance is still carried on the column. Cancelling that
-        // track here used to snap the whole transcript up by the leftover lag
-        // and then let the clamp move it down again — the "bubble jumps up,
-        // then snaps down" visible a few hundred ms after a multi-line send.
-        // Fold the shrink into the same carried track instead: the scroll
-        // clamp moves the real layout down by -delta while the track becomes
-        // carried - delta, so the painted position is continuous.
-        if (delta < -0.5 && reserveTrack !== null
-          && (reserveTarget === null || reserveTarget === glideBox)) {
-          const carried = reserveTrackLag(now - reserveTrack.startedAt)
-          const next = carried - delta
-          cancelReserveAnimations()
-          reserveWroteAt = now
-          if (next > 0.5) startRevealTrack(next)
           return
         }
         // An upward move is a shrink: a clamp, the composer collapse, a fold
@@ -7998,11 +6919,13 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           document.removeEventListener('pointerup', onGlidePointerEnd, true)
           document.removeEventListener('pointercancel', onGlidePointerEnd, true)
         }
+        ensureFlowLagObservers()
         cancelFollowGlide = resetGlide
       }
 
       function detachGlide() {
         resetGlide()
+        teardownFlowLagObservers()
         if (typeof glideCleanup === 'function') glideCleanup()
         glideCleanup = null
         if (cancelFollowGlide === resetGlide) cancelFollowGlide = () => {}
@@ -8031,8 +6954,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
 
       /**
        * A wheel or touch means the reader is taking over: release the send
-       * bridge hold immediately and let the gesture win. With the row stage
-       * there is no scroll animation left to cancel.
+       * bridge hold immediately and let the gesture win.
        */
       function releaseReveal() {
         // A wheel or touch means the reader is moving the viewport themselves:
@@ -8162,27 +7084,21 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       function diagSample(tag) {
         try {
           const row = diagRow()
-          const item = row === null ? undefined : stage.items.get(row)
           const bubble = row === null ? null : row.querySelector('[data-message-bubble]')
           diagPush(tag, {
             mode: sendScrollMode(),
             live: turnActive() ? 1 : 0,
-            n: stage.items.size,
-            f: stage.frame !== 0 ? 1 : 0,
-            owed: stage.owed === null ? 0 : 1,
+            lag: flowLag.owned ? 1 : 0,
+            tracks: flowLagTracks.size,
             view: scrollEl === null ? null
               : [Math.round(readTop(scrollEl)), Math.round(floorOf(scrollEl)), scrollEl.clientHeight],
             br: bridge === null ? null
               : [bridge.landed ? 1 : 0, Math.round(bridge.drop), bridge.pinned ? 1 : 0],
             row: row === null ? null : [
-              row.hasAttribute('data-dsm-staged') ? 1 : 0,
-              row.style.maxHeight || '-',
               Math.round(row.getBoundingClientRect().height),
               row.scrollHeight,
               bubble === null ? -1 : Math.round(bubble.getBoundingClientRect().height),
             ],
-            it: item === undefined || item === null ? null
-              : [item.phase, Math.round(item.total), Math.round(item.revealed), item.entered === true ? 1 : 0],
           })
         } catch (error) {
           diagPush('sample.threw', { m: String((error && error.message) || error) })
@@ -8333,7 +7249,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         if (mode === 'instant') return
         const from = readTop(scrollEl)
         // At the tail there is nothing to own: the follow is doing what the
-        // reader wants, and the stage already reveals the new row.
+        // reader wants, and the flow reveal already carries each new row.
         if (floorOf(scrollEl) - from <= SEND_JUMP_MIN) return
         const now = performance.now()
         sendView = {
@@ -8422,7 +7338,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // one line, because only then does the seat give any height back
         // (`drop > 0.5`).
         // Conversation surface remounted under us: rebind instead of letting
-        // the stage manager go silently blind on a detached scroller.
+        // the reveal controller go silently blind on a detached scroller.
         if (boundFlowEl !== null && !boundFlowEl.isConnected) {
           bindFlow()
           return
@@ -8434,11 +7350,9 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         if (heightAnim !== null || composerPin !== null) return
         // The host follows the tail by assigning `scrollTop` on every content
         // resize, so during an answer a scroll event arrives on almost every
-        // frame — and the comparison below reads `scrollHeight`, which forces a
-        // layout on a frame that has just written one (the stage's clamp). Only
-        // a reader gesture can change *whether* we are at the bottom; while the
-        // follow owns the viewport the answer cannot change, so it is sampled
-        // instead of recomputed on every event.
+        // frame. Only a reader gesture can change *whether* we are at the
+        // bottom; while the follow owns the viewport the answer cannot change,
+        // so it is sampled instead of recomputed on every event.
         const now = performance.now()
         if (now - gestureAt > GESTURE_MS && now - atBottomAt < SAMPLE_MS) return
         atBottomAt = now
@@ -8558,142 +7472,58 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           PERF.count('flow:mutate', records.length)
           if (!off() && document.documentElement.dataset.dsmLazyLive !== 'on'
             && boundFlowEl.childElementCount >= 48 && turnActive()) syncLiveLazy(true)
-          if (stage.items.size > 0 && !off()) {
-            for (const record of records) {
-              const node = record.target
-              const host = node === null ? null
-                : (node.nodeType === 1 ? node : node.parentElement)
-              const staged = host === null ? null : host.closest('[data-dsm-staged]')
-              if (staged !== null) {
-                stage.dirty.add(staged)
-                // A row is committed empty and filled a commit later — that is
-                // when the host starts applying its flow gap. Learn it here, on
-                // the batch that fills the row, so the gap can be eased in with
-                // the growth instead of appearing all at once at the end.
-                const known = stage.items.get(staged)
-                if (known !== undefined && !known.gapKnown && !isBlankRow(staged)) {
-                  const gap = gapOf(staged, true)
-                  known.gap = Math.max(known.gap ?? 0, gap)
-                  known.gapKnown = true
-                }
-                // A held row stays clamped for the rest of the turn; new text
-                // has to restart the growth pass, not wait for an unrelated
-                // stage candidate.
-                if (stage.items.has(staged)) stageEnsure()
-              }
-            }
-          }
           const flowDone = PERF.mark('flow:mutate')
           try {
-          if (off()) {
-            // A reduced/off row that arrived empty may fill in a later commit;
-            // pay the reservation back in that commit rather than after the
-            // 40ms finish timer (or never, if it stayed empty).
-            payUnstagedBridgeNow()
-            return
-          }
-          if (boundFlowEl !== null && !boundFlowEl.isConnected) {
-            bindFlow()
-            return
-          }
-          // Rows arriving in later commits of a session switch are history
-          // loading (or existing live rows that should be adopted at current
-          // height), never a fresh entrance. Keep this guard for the whole
-          // switch window even after the first tail row is adopted: keying it
-          // on `stage.items.size === 0` let the second/third history rows
-          // stage from zero 1s after the switch. A new send clears switchAt.
-          // A live turn's existing tail still grows through held-row
-          // characterData updates while its new rows wait out the window.
-          const switchHistory = switchAt !== 0
-            && performance.now() - switchAt < 3000
-          for (const record of records) {
-            // Only tail appends are new conversation content; paging older
-            // history prepends into the flow and must never be staged.
-            const tailAppend = record.nextSibling === null
-            for (const node of record.addedNodes) {
-              if (node.nodeType !== 1 || !(node instanceof Element)) continue
-              if (node.hasAttribute('hidden')) continue
-              // Mark before the first paint after insertion; only these get the
-              // directional entrance, so remounts and history never replay it.
-            const items = node.matches('[data-chat-flow-kind]')
-              ? [node]
-              : Array.from(node.querySelectorAll('[data-chat-flow-kind]'))
-            if (items.length === 0 && node.closest('[data-chat-flow-kind]') !== null) {
-              PERF.trace('stage.skip', 'inside a row')
-              continue
-            }
-              for (const item of items) {
-                if (enteredRows.has(item)) continue
-                if (item.hasAttribute('data-dsm-first-token')) continue
-                enteredRows.add(item)
+            if (off()) { payUnstagedBridgeNow(); return }
+            if (boundFlowEl !== null && !boundFlowEl.isConnected) { bindFlow(); return }
+            const switchHistory = switchAt !== 0 && performance.now() - switchAt < 3000
+            // At the tail, the flow ResizeObserver turns the host's follow into
+            // additive column lag; the row only gets its horizontal settle. No
+            // clamp, max-height or margin is ever written on a live row.
+            const lagCarriesRows = canCarryFlowLag() && scrollEl !== null && floorOf(scrollEl) > 0.5
+            for (const record of records) {
+              const tailAppend = record.nextSibling === null
+              for (const node of record.addedNodes) {
+                if (node.nodeType !== 1 || !(node instanceof Element)) continue
+                if (node.hasAttribute('hidden')) continue
+                const items = node.matches('[data-chat-flow-kind]')
+                  ? [node]
+                  : Array.from(node.querySelectorAll('[data-chat-flow-kind]'))
+                if (items.length === 0 && node.closest('[data-chat-flow-kind]') !== null) continue
+                for (const item of items) {
+                  if (enteredRows.has(item)) continue
+                  if (item.hasAttribute('data-dsm-first-token')) continue
+                  enteredRows.add(item)
+                  if (switchHistory) continue
+                  if (!turnActive()) continue
+                  const kind = item.getAttribute('data-chat-flow-kind') ?? ''
+                  const fromRight = /user|steering/.test(kind)
+                  rowMotion.enter(item, {
+                    translate: fromRight ? '6px 0' : '-6px 0',
+                  }, {
+                    duration: 220 * motionScale(),
+                    easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                    fill: 'none',
+                  }, undefined, { fade: false })
+                }
+                PERF.trace('dom.add', node.tagName.toLowerCase()
+                  + (node.getAttribute('data-chat-flow-kind') ? ':' + node.getAttribute('data-chat-flow-kind') : ''))
+                if (!tailAppend && !turnActive()) continue
                 if (switchHistory) continue
-                // The row stage already owns the vertical axis: it grows the
-                // row from zero on a 660ms curve. An entrance that ALSO travels
-                // vertically — 8px down, plus a 0.985 scale whose origin keeps
-                // moving as the box grows — puts two vertical motions on the
-                // same content, and the pair is what reads as a bounce: the row
-                // starts low, rises while the clamp reveals it, and the scale
-                // settles on a different clock than the height. Rows therefore
-                // settle on X only.
-                //
-                // Only a live turn plays: a session load inserts its whole
-                // history in one commit, and starting dozens of 220ms
-                // animations there was pure main-thread cost.
-                if (!turnActive()) continue
-                const kind = item.getAttribute('data-chat-flow-kind') ?? ''
-                const fromRight = /user|steering/.test(kind)
-                rowMotion.enter(item, {
-                  translate: fromRight ? '6px 0' : '-6px 0',
-                }, {
-                  duration: 220 * motionScale(),
-                  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-                  fill: 'none',
-                }, undefined, { fade: false })
-              }
-              PERF.trace('dom.add', node.tagName.toLowerCase()
-                + (node.getAttribute('data-chat-flow-kind') ? ':' + node.getAttribute('data-chat-flow-kind') : ''))
-              // Rows inside an expanded process group are staged like any other
-              // row. They used to be left to the host on the theory that the
-              // group animates its own height; measured frame by frame, it does
-              // not — each tool row landed at full height and the follow stepped
-              // by one row (~21px) per insertion, which is the staircase seen in
-              // the first 250ms after a send. A row that sits inside an already
-              // staged box is still skipped by the guard below.
-              // The live window already separates new content from history:
-              // paging older history and session loads never pass turnActive().
-              // Requiring a tail append here dropped the user row whenever the
-              // host inserted it before an existing element (which is the
-              // usual commit order) — that is why the bubble never played.
-              if (!tailAppend && !turnActive()) continue
-              if (switchHistory) continue
-              // Stage the rows themselves, never an ancestor wrapper that
-              // happens to contain rows: the document-root observer also sees
-              // the new flow root / view wrapper, and clamping that whole box
-              // from zero swallowed every individual row entrance. If the
-              // added node is a non-row block/card inside the flow, it remains
-              // the single candidate.
-              const stageTargets = items.length > 0 ? items : [node]
-              for (const target of stageTargets) {
-                if (target !== activeFlow && !activeFlow.contains(target)) continue
-                if (target === activeFlow) continue
-                if (target.parentElement !== null
-                  && target.parentElement.closest('[data-dsm-staged]') !== null) continue
-                if (tailAppend) stage.tail.add(target)
-                queueStage(target)
+                const revealTargets = items.length > 0 ? items : [node]
+                for (const target of revealTargets) {
+                  if (target !== activeFlow && !activeFlow.contains(target)) continue
+                  if (target === activeFlow) continue
+                  if (!target.hasAttribute('data-chat-flow-kind')
+                    && target.closest('[data-chat-flow-kind]') !== null) continue
+                  if (lagCarriesRows) continue
+                  if (!target.hasAttribute('data-chat-flow-kind')
+                    && !/^(DIV|SECTION|ARTICLE)$/.test(target.tagName)) continue
+                  playLocalReveal(target)
+                }
               }
             }
-          }
-          // Clamp before this callback returns: the observer is a microtask, so
-          // the rows are never painted at their full height first.
-          drainStageQueue()
-          // Motion off/reduced (or a host-owned row) lands at its full height
-          // without entering the stage. Pay the bridge reservation back in
-          // this same commit: waiting 40ms let the extra spacer height paint
-          // for two frames and then vanish (a 112px floor/scrollTop jump).
-          if (bridge !== null && bridge.landed) payUnstagedBridgeNow()
-          // A short live tail or delayed streaming row arrives in a later
-          // commit; adopt it now instead of waiting for the next poll tick.
-          if (switchHistory) adoptLiveRow()
+            if (bridge !== null && bridge.landed) payUnstagedBridgeNow()
           } finally { flowDone() }
         }
       }
@@ -8937,15 +7767,18 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
 
       /**
        * Turning master/chat motion off (or reduced-motion on) must also stop
-       * the in-flight work that has no rAF left to notice it: a held row can
-       * be clamped with a converged gap and no tick scheduled, and a composer
-       * height animation can still own the port. Clear both at the boundary.
+       * the in-flight work that has no rAF left to notice it: compositor lag
+       * tracks on the column, local clips and a composer height animation
+       * can still own their surfaces. Clear all of them at the boundary.
        */
       function onMotionGateChange() {
         if (!off()) return
         syncLiveLazy(false)
-        if (reserveTail !== null || revealLag > 0.5 || reserveAnims.size > 0) resetGlide()
-        if (stage.items.size > 0 || stage.dirty.size > 0) stageClearAll()
+        if (flowLagOwnsColumn() || glideTrack !== null || glideFrame !== 0) resetGlide()
+        for (const animation of [...localReveals]) {
+          try { animation.cancel() } catch { /* settled */ }
+        }
+        localReveals.clear()
         if (heightAnim !== null || composerPin !== null) cancelCardHeight()
         cancelSettleGlide()
         if (sendView !== null) endSendView(true)
@@ -8956,11 +7789,6 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // do not let the clone float over the incoming conversation for the
         // rest of its lift.
         if (sendCleanup !== null) sendCleanup()
-        // The queue and the pin belong to the transcript that just went away.
-        stage.queued.clear()
-        stage.tail.clear()
-        stage.dirty.clear()
-        stageClearAll()
         releaseComposerPin()
         pendingBridge = null
         finishBridge(false)
@@ -8982,14 +7810,12 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         switchAt = isHeroTranscript(transcriptSignal.current()) ? 0 : performance.now()
         boundFlowEl = null
         bindFlow()
-        adoptLiveRow()
         if (sessionRebind !== 0) clearTimeout(sessionRebind)
         sessionRebind = window.setTimeout(() => {
           sessionRebind = 0
           // The surface may still have been fading in at the first rAF.
           boundFlowEl = null
           bindFlow()
-          adoptLiveRow()
           ensureGlide()
         }, 260)
       })
@@ -9019,7 +7845,6 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
       bindFlow()
       bindButtons()
       bindCard()
-      const initialAdopt = window.setTimeout(() => { adoptLiveRow() }, 600)
       watch = window.setInterval(() => {
         if (document.hidden) return
         const staleFlow = boundFlowEl === null || !boundFlowEl.isConnected
@@ -9031,16 +7856,10 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           if (busy) turnIdleTicks = 0
           else if (++turnIdleTicks >= 2) { turnOpen = false; turnIdleTicks = 0; PERF.closeTurn() }
         }
-        // The row stage holds the live tail row clamped so later text keeps
-        // playing. Once the turn is over (including its 4s tail) the clamp and
-        // the smoother must go, or a finished row would swallow future growth.
         const liveNow = turnActive()
         syncLiveLazy(liveNow)
         if (liveNow) ensureGlide()
         else detachGlide()
-        if (!liveNow) releaseHeld()
-        if (liveNow && stage.items.size === 0
-          && switchAt !== 0 && performance.now() - switchAt < 3000) adoptLiveRow()
       }, 1000)
       return () => {
         unsubscribeSession()
@@ -9054,14 +7873,12 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         if (draftSyncTimer !== 0) { clearTimeout(draftSyncTimer); draftSyncTimer = 0 }
         if (watch !== 0) clearInterval(watch)
         if (sessionRebind !== 0) { clearTimeout(sessionRebind); sessionRebind = 0 }
-        if (initialAdopt !== 0) clearTimeout(initialAdopt)
         ime.detach(document)
         document.removeEventListener('keydown', onInput, true)
         document.removeEventListener('input', onDraftInput, true)
         document.removeEventListener('click', onClick, true)
         if (flowObserver !== null) flowObserver.disconnect()
         flowRecordsHandler = null
-        setStageCharacterData(false)
         syncLiveLazy(false)
         if (buttonObserver !== null) buttonObserver.disconnect()
         if (resize !== null) resize.disconnect()
@@ -9086,11 +7903,11 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // latch to release and no inline height to clear.
         if (sendCleanup !== null) sendCleanup()
         rowMotion.dispose()
-        stage.queued.clear()
-        stage.tail.clear()
-        stage.dirty.clear()
+        for (const animation of [...localReveals]) {
+          try { animation.cancel() } catch { /* settled */ }
+        }
+        localReveals.clear()
         releaseComposerPin()
-        stageClearAll()
         clearBridge()
         if (releaseResidual !== null) {
           releaseResidual.remove()
@@ -9236,21 +8053,16 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         if (opening !== null) { try { opening.cancel() } catch { /* settled */ } }
         element.style.overflow = 'hidden'
         element.setAttribute('aria-hidden', 'true')
-        // Ease in and out over a little longer than the opening pulse. A
-        // front-loaded 180ms curve dropped several pixels of hint height in
-        // its first frame; the host's tail follow then moved the bubble with
-        // it in one step. The gentle midpoint keeps that host follow below a
-        // pixel per frame at the start while still clearing the slot promptly.
+        // Ease in and out over a little longer than the opening pulse. The old
+        // front-loaded 180ms curve gave back most of the row height in the
+        // first frames; the gentle midpoint keeps the rows below moving with
+        // it while still clearing the slot promptly.
         const duration = 260 * scale
         const animation = safeAnimate(element, [
           { height: `${live.toFixed(2)}px`, marginTop: `${mt}px`, marginBottom: `${mb}px` },
           { height: '0px', marginTop: '0px', marginBottom: '0px' },
         ], { duration, easing: 'cubic-bezier(0.37, 0, 0.63, 1)', fill: 'forwards' })
         if (animation === null) { clearRowNow(); return }
-        // Own the viewport for the frames this collapse writes layout in.
-        // The scroll-top decrease it causes is the host following the shrink,
-        // not a new distance to compensate on top of the shrink itself.
-        hintLayoutMotion.until = Math.max(hintLayoutMotion.until, performance.now() + duration + 120)
         closeAnim = animation
         let done = false
         const settle = () => {
@@ -9705,9 +8517,6 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
           // reveal — a measurement feedback loop that also lets the parent's
           // clip swallow what the child just revealed.
           if (element.querySelector(BLOCKS) !== null) continue
-          // A row that is still playing its own height entrance owns its
-          // content: clipping the text as well would double-clip it.
-          if (element.closest('[data-dsm-staged]') !== null) continue
           if (blocks.get(element)?.settled === true) continue
           list.push(element)
         }
@@ -9968,10 +8777,9 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
      * Conversation switching.
      *
      * Announces the replacement detected by `transcriptSignal` to every other
-     * controller, and plays the incoming conversation in: the reveal re-binds,
-     * the stage queue is cleared and the composer pin is released instead of
-     * pointing at detached nodes, so the listeners feel continuous when the
-     * user comes back.
+     * controller, and plays the incoming conversation in: the reveal re-binds
+     * and the composer pin is released instead of pointing at detached nodes,
+     * so the listeners feel continuous when the user comes back.
      *
      * The entrance itself is played from inside the MutationObserver callback
      * that inserted the new conversation. That callback is a microtask of the
@@ -10103,7 +8911,7 @@ html[data-dsm-motion='off'] [data-dsm-first-token]::before {
         // Module evaluation prints one line; this prints only when the entry
         // actually activates and installs every controller. If the boot
         // manifest imported a stale revision, only the first line appears.
-        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.3 active (19 controllers)') } catch { /* console gone */ }
+        try { console.info('%c[dsh-better-ui-motion]', 'color:#00a3a3;font-weight:600', 'v1.3.4 active (19 controllers)') } catch { /* console gone */ }
         // Every controller is effect-owned and failure-isolated. Installers
         // preflight their capabilities BEFORE attaching anything (see the
         // invariants at the top of this file), so the catch below can only

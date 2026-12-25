@@ -1,330 +1,64 @@
-// Row entrance contract.
+#!/usr/bin/env node
+// Row entrance contract for the natural-layout reveal.
 //
-// The complaint this pins down: a message sent from the composer appeared with
-// its top edge already showing (~10px) and then grew — a cut, not an entrance.
-// The cause is a row the host commits EMPTY and fills a commit later, which is
-// exactly the user bubble: the row was given an invented 12px target, grew its
-// empty box to it, and the bubble landed inside that box already 12px tall.
+// The old controller clamped every live row to zero height and rewrote its
+// max-height and margin on every frame. That relaid out the transcript at
+// display refresh, and when a second row arrived while a transform track was
+// active the new scroll follow was not carried, so the old rows snapped.
 //
-// Asserts, on the real stage code driven by a controllable clock:
-//   1. an empty row is clamped to zero and stays there;
-//   2. when the content lands, the first painted frame is still zero and the
-//      next frames move a pixel or two, never a slice;
-//   3. the growth is monotonic and ends on the content height.
+// The contract now is:
+//   1. no live row ever receives a layout write (max-height, height, margin),
+//      so the first painted frame already has its final box;
+//   2. at the tail the host's followed floor growth becomes additive
+//      compositor tracks, one per growth, decaying independently;
+//   3. away from the tail only the new row reveals itself with a clip and the
+//      column is never translated;
+//   4. the flow observer chooses between those two paths before any paint.
 //
-// Not a browser. It proves arithmetic and ordering, not pixels.
+// Structure is checked here; the real isolated browser run covers timing and
+// painted geometry.
 const assert = require('node:assert')
+const fs = require('node:fs')
+const path = require('node:path')
 
-/* --- a controlled clock and frame queue ---------------------------------- */
+const source = fs.readFileSync(path.join(__dirname, '..', 'client.js'), 'utf8')
 
-let clock = 1000
-const frameQueue = new Map()
-let frameSeq = 1
+// 1. No resurrected inline layout playback.
+for (const token of [
+  'data-dsm-staged', 'data-dsm-reserve', 'data-dsm-stage-band', '--dsm-stage-fade',
+  'function stageTick', 'function beginStage', 'function flushStageQueue',
+  'element.style.maxHeight', 'row.style.maxHeight',
+]) assert.ok(!source.includes(token), `live rows are never laid out by JS: ${token} still present`)
+assert.ok(!/\.style\.maxHeight\s*=(?!=)/.test(source), 'no live controller assigns an inline max-height clamp')
 
-function requestFrame (fn) {
-  const id = frameSeq++
-  frameQueue.set(id, fn)
-  return id
-}
+// 2. Tail growth -> additive compositor tracks on the column.
+const flow = source.slice(source.indexOf('function canCarryFlowLag()'), source.indexOf('function playLocalReveal('))
+assert.ok(flow.includes('function queueFlowLagDelta(delta)'), 'floor growth is queued as a delta')
+assert.ok(flow.includes('flowLag.pending += delta') && flow.includes('queueMicrotask(flushFlowLagPending)'), 'one frame batches all growth before starting tracks')
+assert.ok(flow.includes("if (!(delta > 0.01) || off() || glideBox === null || !glideBox.isConnected) return"), 'only positive growth from an attached flow becomes a track')
+assert.ok(flow.includes("composite: 'add'") && flow.includes("fill: 'none'"), 'the reveal track is additive and leaves no fill behind')
+assert.ok(flow.includes("transform: `translateY(${start}px)`") && flow.includes("transform: 'translateY(0px)'"), 'a track starts at its growth distance and settles to rest')
+assert.ok(flow.includes('flowLagTracks.add(track)'), 'growth adds a track instead of replacing a running one')
+assert.ok(!flow.includes('cancelAnimationFrame'), 'no per-frame JS loop is used for the reveal')
+assert.ok(!/\.style\.(maxHeight|height|marginTop|marginBottom)\s*=/.test(flow), 'the reveal path writes only transform animations')
+assert.ok(flow.includes('const floor = floorOf(scrollEl)') && flow.includes('const delta = floor - flowLag.floor'), 'the follow distance comes from the actual floor change')
+assert.ok(flow.includes('function ensureFlowLagObservers()') && flow.includes('new ResizeObserver(onFlowLagLayout)'), 'flow and viewport sizes are observed, not polled per frame')
+assert.ok(flow.includes('if (sendView !== null) return false') && flow.includes('if (!turnActive()) return false') && flow.includes('return hostFollowsTail()'), 'only a live, host-followed tail receives column lag')
 
-function cancelFrame (id) {
-  frameQueue.delete(id)
-}
+// 3. Away from the tail -> in-place clip only, no column translation.
+const local = source.slice(source.indexOf('function playLocalReveal(element)'), source.indexOf('const glideLive ='))
+assert.ok(local.includes("clipPath: 'inset(0 0 100% 0)'") && local.includes("clipPath: 'inset(0 0 0 0)'"), 'a new row reveals top-to-bottom with clip-path')
+assert.ok(local.includes('animation = element.animate('), 'the clip is one WAAPI animation')
+assert.ok(local.includes('fill: \'none\'') || local.includes("fill: 'none'"), 'the local reveal leaves no fill behind')
+assert.ok(local.includes('if (!localReveals.delete(animation)) return') && local.includes('animation.cancel()'), 'the local reveal retires and cancels on both finish and cancel')
+assert.ok(!/\.style\.(maxHeight|height|marginTop|marginBottom|translate)\s*=/.test(local), 'the local reveal leaves layout and the column alone')
 
-/** Run exactly one animation frame at `dt` ms after the previous one. */
-function frame (dt = 16) {
-  clock += dt
-  const due = [...frameQueue.values()]
-  frameQueue.clear()
-  for (const fn of due) fn(clock)
-}
+// 4. Flow observer chooses exactly one reveal owner.
+const observer = source.slice(source.indexOf('function handleFlowRecords(records)'), source.indexOf('function bindCard()'))
+assert.ok(observer.includes('const lagCarriesRows = canCarryFlowLag() && scrollEl !== null && floorOf(scrollEl) > 0.5'), 'the observer samples the tail-lag choice before paint')
+assert.ok(observer.includes('if (lagCarriesRows) continue') && observer.includes('playLocalReveal(target)'), 'at the tail the column owns reveal; otherwise only the new element clips in')
+assert.ok(!/\.style\.(maxHeight|height|marginTop|marginBottom)\s*=/.test(observer), 'the committing observer writes no row layout')
+assert.ok(observer.includes("rowMotion.enter(item, {") && observer.includes("translate: fromRight ? '6px 0' : '-6px 0'"), 'rows keep only their horizontal compositor settle')
+assert.ok(observer.includes('if (bridge !== null && bridge.landed) payUnstagedBridgeNow()'), 'the send reservation is paid once the natural-height row lands')
 
-const performanceShim = { now: () => clock }
-
-/* --- element shim -------------------------------------------------------- */
-
-function makeStyle () {
-  const map = new Map()
-  return {
-    setProperty (k, v) { map.set(k, String(v)) },
-    removeProperty (k) { map.delete(k) },
-    getPropertyValue (k) { return map.get(k) ?? '' },
-    get cssText () { return [...map].map(([k, v]) => `${k}:${v}`).join(';') },
-    set cssText (v) { map.clear() },
-  }
-}
-
-class FakeElement {
-  constructor (tag = 'div') {
-    this.tagName = tag.toUpperCase()
-    this.nodeType = 1
-    this.isConnected = true
-    this.parentElement = null
-    this.previousElementSibling = null
-    this.nextElementSibling = null
-    this.childElementCount = 0
-    this.children = []
-    this.dataset = {}
-    this.style = makeStyle()
-    this.classList = { add () {}, remove () {} }
-    this._attributes = new Map()
-    this.scrollHeight = 0
-    this.clientHeight = 0
-    this.scrollTop = 0
-    this.offsetHeight = 0
-    this._height = 0
-    this._marginTop = '0px'
-  }
-
-  setAttribute (k, v) { this._attributes.set(k, String(v ?? '')) }
-  removeAttribute (k) { this._attributes.delete(k) }
-  getAttribute (k) { return this._attributes.has(k) ? this._attributes.get(k) : null }
-  hasAttribute (k) { return this._attributes.has(k) }
-  matches (selector) {
-    return /data-chat-flow-kind/.test(selector) && this.hasAttribute('data-chat-flow-kind')
-  }
-  closest (selector) {
-    if (/data-dsm-staged/.test(selector)) return this.hasAttribute('data-dsm-staged') ? this : null
-    if (/data-conversation-scroll/.test(selector)) return scroller
-    return null
-  }
-  contains (node) {
-    if (node === this) return true
-    for (const child of this.children) if (child === node || child.contains?.(node)) return true
-    return false
-  }
-  querySelector () { return null }
-  querySelectorAll () { return [] }
-  getBoundingClientRect () {
-    return { top: 0, left: 0, width: 500, height: this._height, bottom: this._height, right: 500 }
-  }
-  getClientRects () { return [] }
-  getAnimations () { return [] }
-  animate () { return { cancel () {}, onfinish: null, oncancel: null, playState: 'finished' } }
-  append (child) { this.children.push(child); child.parentElement = this }
-  appendChild (child) { this.children.push(child); child.parentElement = this; return child }
-  insertBefore (child) { this.children.push(child); child.parentElement = this; return child }
-  remove () {}
-  addEventListener () {}
-  removeEventListener () {}
-  cloneNode () { return new FakeElement(this.tagName) }
-  focus () {}
-}
-
-/* --- the conversation surface -------------------------------------------- */
-
-const scroller = new FakeElement('div')
-scroller.setAttribute('data-conversation-scroll', '')
-scroller.clientHeight = 640
-scroller.scrollHeight = 2400
-
-const flow = new FakeElement('div')
-flow.setAttribute('data-slot', 'conversation.chat.flow')
-flow.parentElement = scroller
-
-const content = new FakeElement('div')
-content.setAttribute('data-conversation-content', '')
-content.setAttribute('data-conversation-session', 'A')
-
-/** The live-turn marker the stage reads through `turnActive()`. */
-let streaming = new FakeElement('div')
-streaming.setAttribute('data-streaming', '')
-
-const documentElement = new FakeElement('html')
-const body = new FakeElement('body')
-const head = new FakeElement('head')
-
-const observers = []
-
-const document = {
-  documentElement,
-  body,
-  head,
-  activeElement: null,
-  hidden: false,
-  createElement: tag => new FakeElement(tag),
-  getElementById: () => null,
-  querySelector (selector) {
-    const text = String(selector)
-    if (text.includes('conversation.chat.flow')) return flow
-    if (text.includes('data-conversation-scroll')) return scroller
-    if (text.includes('data-conversation-content')) return content
-    if (text.includes('data-streaming')) return streaming
-    return null
-  },
-  querySelectorAll: () => [],
-  addEventListener () {},
-  removeEventListener () {},
-}
-
-const window = {
-  document,
-  __ModuleLoader__: { load (def) { this.def = def } },
-  matchMedia: () => ({ matches: false, addEventListener () {}, removeEventListener () {} }),
-  requestAnimationFrame: requestFrame,
-  cancelAnimationFrame: cancelFrame,
-  setTimeout, clearTimeout, setInterval, clearInterval,
-  getComputedStyle: element => ({
-    boxSizing: 'border-box',
-    overflowY: 'visible',
-    position: 'static',
-    backgroundImage: 'none',
-    paddingTop: '0px',
-    paddingBottom: '0px',
-    borderTopWidth: '0px',
-    borderBottomWidth: '0px',
-    marginTop: element?._marginTop ?? '0px',
-    maxHeight: 'none',
-    borderRadius: '0px',
-    display: 'block',
-    animationName: 'none',
-    getPropertyValue: () => '',
-  }),
-  localStorage: { getItem: () => null, setItem () {} },
-  performance: performanceShim,
-  MutationObserver: class {
-    constructor (cb) { this.cb = cb; observers.push(this) }
-    observe (target, options) { this.target = target; this.options = options }
-    disconnect () { this.dead = true }
-  },
-  ResizeObserver: class {
-    constructor (cb) { this.cb = cb }
-    observe () {}
-    disconnect () {}
-  },
-}
-
-global.Element = FakeElement
-global.window = window
-global.document = document
-global.matchMedia = window.matchMedia
-global.requestAnimationFrame = requestFrame
-global.cancelAnimationFrame = cancelFrame
-global.getComputedStyle = window.getComputedStyle
-global.localStorage = window.localStorage
-global.MutationObserver = window.MutationObserver
-global.ResizeObserver = window.ResizeObserver
-global.performance = performanceShim
-global.queueMicrotask = queueMicrotask
-
-require('../client.js')
-const def = window.__ModuleLoader__.def
-assert.ok(def && def.id === 'dsh-better-ui-motion', 'module registered')
-
-const disposers = []
-const ctx = {
-  effect (fn) {
-    const dispose = fn()
-    if (typeof dispose === 'function') disposers.push(dispose)
-    return () => {}
-  },
-  on () { return () => {} },
-  slots: undefined,
-}
-
-const api = def.factory(() => { throw new Error('react is unavailable in the shim') })
-api.apply(ctx)
-
-/* --- the flow observer the stage listens on ------------------------------ */
-
-const flowObserver = observers.find(observer => observer.target === documentElement
-  && observer.options?.childList === true && observer.options?.subtree === true)
-assert.ok(flowObserver !== undefined, 'the stage observes the document root for structural childList mutations')
-const initialCharObserver = observers.find(observer => observer.target === documentElement
-  && observer.options?.characterData === true && observer.options?.subtree === true)
-assert.strictEqual(initialCharObserver, undefined, 'the characterData observer is opened only when a legacy row clamps')
-
-/** Deliver one mutation batch, as the browser would after a commit. */
-function commitTo (target, added) {
-  flowObserver.cb(
-    [{ type: 'childList', target, addedNodes: added, removedNodes: [], nextSibling: null, previousSibling: null }],
-    flowObserver,
-  )
-}
-
-/** A flow row: `height` is what it currently occupies, `content` what it holds. */
-function makeRow (height, marginTop = '4px') {
-  const row = new FakeElement('div')
-  row.setAttribute('data-chat-flow-kind', 'user')
-  row._height = height
-  row.scrollHeight = height
-  row._marginTop = marginTop
-  flow.children.push(row)
-  row.parentElement = flow
-  return row
-}
-
-const maxHeightOf = row => row.style.maxHeight
-const staged = row => row.hasAttribute('data-dsm-staged')
-
-/* --- 1. an empty row is clamped, and stays clamped ----------------------- */
-
-const row = makeRow(0, '0px')
-commitTo(flow, [row])
-assert.ok(observers.some(observer => observer.target === documentElement
-  && observer.options?.characterData === true && observer.options?.subtree === true),
-  'staging a clamped row opens the temporary characterData observer')
-
-assert.strictEqual(staged(row), true, 'the row is staged in the committing callback')
-assert.strictEqual(maxHeightOf(row), '0px', 'the clamp lands before the first paint')
-
-// The frame that follows must not invent a height for a row with no content.
-frame()
-assert.strictEqual(maxHeightOf(row), '0px', 'an empty row does not grow to a placeholder height')
-
-// A few more frames: nothing changes while there is nothing to reveal.
-for (let i = 0; i < 5; i += 1) frame()
-assert.strictEqual(maxHeightOf(row), '0px', 'still clamped after 80ms of no content')
-
-/* --- 2. the content lands: the entrance starts from zero ----------------- */
-
-// The host fills the row in a later commit; the row now measures 38px.
-row._height = 38
-row.scrollHeight = 38
-row._marginTop = '12px'
-commitTo(row, [new FakeElement('span')])
-
-frame()
-const first = Number.parseFloat(maxHeightOf(row))
-assert.strictEqual(first, 0, 'the first frame with content still paints zero height')
-
-const heights = []
-for (let i = 0; i < 24; i += 1) {
-  frame()
-  const value = Number.parseFloat(maxHeightOf(row) ?? '0')
-  if (Number.isFinite(value)) heights.push(value)
-}
-
-assert.ok(heights[0] <= 2, `the second frame is a sliver, not a slice (got ${heights[0]}px)`)
-assert.ok(heights[1] <= 4, `still accelerating (got ${heights[1]}px)`)
-for (let i = 1; i < heights.length; i += 1) {
-  assert.ok(heights[i] >= heights[i - 1], 'the box never shrinks while it grows')
-}
-assert.strictEqual(heights.at(-1), 38, 'it lands exactly on the content height')
-
-// The gap above the row is a separate vertical contribution: it must be eased
-// on the same pass, not applied at full value in the first frame.
-const margins = []
-const marginRow = makeRow(0, '0px')
-commitTo(flow, [marginRow])
-frame()
-assert.strictEqual(maxHeightOf(marginRow), '0px')
-marginRow._height = 30
-marginRow.scrollHeight = 30
-marginRow._marginTop = '12px'
-commitTo(marginRow, [new FakeElement('span')])
-frame()
-const marginFirst = Number.parseFloat(marginRow.style.marginTop ?? '0')
-for (let i = 0; i < 10; i += 1) {
-  frame()
-  margins.push(Number.parseFloat(marginRow.style.marginTop ?? '0'))
-}
-assert.ok(marginFirst <= 2, `the flow gap starts at zero too (got ${marginFirst}px)`)
-assert.ok(margins.at(-1) <= 12.5, 'and reaches its natural value')
-
-/* --- teardown ------------------------------------------------------------ */
-
-for (const dispose of disposers) dispose()
-console.log('ROW_STAGE_OK first:', first, 'sliver:', heights[0], 'landed:', heights.at(-1),
-  'gap:', marginFirst, '->', margins.at(-1))
-process.exit(0)
+console.log('ROW_STAGE_OK layout: natural-only clip: 320ms additive: 380ms column: followed-tail-only')
